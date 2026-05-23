@@ -463,27 +463,136 @@
     border-color: #f0c0b3;
   }
 
-  /* ===== 失敗紀錄列表 ===== */
+  /* ===== 解鎖方式選項 ===== */
+  .lock-mode-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px;
+    border: 1.5px solid var(--line);
+    border-radius: 10px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .lock-mode-option:has(input:checked) {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .lock-mode-option input[type="radio"] {
+    margin: 3px 0 0 0;
+    flex-shrink: 0;
+    accent-color: var(--accent);
+  }
+  .lock-mode-option .opt-body {
+    flex: 1;
+  }
+  .lock-mode-option .opt-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 2px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .lock-mode-option .opt-desc {
+    font-size: 12px;
+    color: var(--ink-soft);
+    line-height: 1.5;
+  }
+  .lock-mode-option .recommend {
+    background: var(--accent);
+    color: white;
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-weight: 500;
+  }
+
+  /* ===== 歷史紀錄篩選按鈕 ===== */
   .pending-list {
     max-height: 50vh;
     overflow-y: auto;
-    margin: 12px 0;
+    margin: 0 -4px;
+    padding: 0 4px;
   }
+  .status-filter {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 8px 0 12px;
+  }
+  .status-filter button {
+    background: var(--pill-bg);
+    border: none;
+    border-radius: 999px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-family: inherit;
+    color: var(--ink-soft);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .status-filter button.active {
+    background: var(--ink);
+    color: var(--pill-active-ink);
+  }
+  .status-filter button .count {
+    background: rgba(255,255,255,0.25);
+    border-radius: 999px;
+    padding: 0 6px;
+    font-size: 10px;
+    font-family: "Inter", inherit;
+    min-width: 16px;
+    text-align: center;
+  }
+  .status-filter button:not(.active) .count {
+    background: rgba(40,35,28,0.08);
+  }
+
+  /* ===== 紀錄狀態顏色 ===== */
   .pending-item {
-    background: #fef5f2;
-    border: 1px solid #f0c0b3;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--line);
     border-radius: 10px;
     padding: 12px;
     margin-bottom: 8px;
     font-size: 13px;
   }
+  /* 各狀態顏色 — 用左邊 3px 邊線顏色區分 */
+  .pending-item.status-sending { border-left-color: #b0aea6; background: #fafaf6; }
+  .pending-item.status-offline { border-left-color: #c8845b; background: #fef5ec; }
+  .pending-item.status-sent { border-left-color: #6b8eb3; background: #f3f7fb; }
+  .pending-item.status-verified { border-left-color: #7c9c6e; background: #f3f7ef; }
+  .pending-item.status-duplicate { border-left-color: #d4a644; background: #fdf8eb; }
+  .pending-item.status-failed { border-left-color: #b85c4a; background: #fef5f2; }
+
   .pending-item .meta {
     color: var(--ink-soft);
     font-size: 11px;
     margin-bottom: 6px;
     display: flex;
     justify-content: space-between;
+    align-items: center;
   }
+  .pending-item .status-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .status-tag.sending { background: #ecebe7; color: #6b6a66; }
+  .status-tag.offline { background: #fbe7dd; color: #c8845b; }
+  .status-tag.sent { background: #dde6f0; color: #4a6f99; }
+  .status-tag.verified { background: #dde9d4; color: #4a6e3a; }
+  .status-tag.duplicate { background: #fce9bf; color: #8a6914; }
+  .status-tag.failed { background: #fadbd5; color: #a04638; }
+
   .pending-item .data {
     line-height: 1.7;
   }
@@ -1264,8 +1373,8 @@
 
   <div class="header">
     <h1><span class="dot"></span>速記帳</h1>
-    <button class="icon-btn hidden" id="pendingBtn" onclick="openPendingModal()" title="待送出資料">
-      <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.2-8.55"/><path d="M21 4v5h-5"/></svg>
+    <button class="icon-btn hidden" id="pendingBtn" onclick="openPendingModal()" title="歷史紀錄">
+      <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
       <span class="badge" id="pendingBadge">0</span>
     </button>
     <button class="icon-btn" id="searchBtn" onclick="openSearch()" title="查詢">
@@ -1545,6 +1654,9 @@
       <button class="btn-cancel" style="text-align:left; padding:14px;" onclick="reregisterBio()">
         👆 重新註冊生物辨識
       </button>
+      <button class="btn-cancel" style="text-align:left; padding:14px;" onclick="openLockModeModal()">
+        🔒 解鎖方式 <span id="lockModeLabel" style="float:right; color:var(--ink-soft); font-size:13px; font-weight:400;"></span>
+      </button>
 
       <div style="height:1px; background:var(--line); margin:4px 0;"></div>
 
@@ -1628,6 +1740,45 @@
   </div>
 </div>
 
+<!-- Modal: 解鎖方式 -->
+<div class="modal-overlay" id="lockModeModal">
+  <div class="modal" style="max-width: 420px;">
+    <h3>解鎖方式</h3>
+    <p>選擇你想要的安全程度。可以隨時改變。</p>
+
+    <div style="display:flex; flex-direction:column; gap:8px; margin:14px 0;">
+      <label class="lock-mode-option" data-mode="never">
+        <input type="radio" name="lockMode" value="never">
+        <div class="opt-body">
+          <div class="opt-title">完全跳過 <span class="recommend">推薦 / 預設</span></div>
+          <div class="opt-desc">永遠不解鎖,打開就用。手機本身有鎖就好。</div>
+        </div>
+      </label>
+
+      <label class="lock-mode-option" data-mode="periodic">
+        <input type="radio" name="lockMode" value="periodic">
+        <div class="opt-body">
+          <div class="opt-title">定期解鎖</div>
+          <div class="opt-desc">每 <input type="number" id="lockPeriodInput" min="1" max="365" value="7" style="width:48px; text-align:center; padding:2px 4px; border:1px solid var(--line); border-radius:4px; font-family:'Inter',inherit;"> 天才要重新解鎖一次。</div>
+        </div>
+      </label>
+
+      <label class="lock-mode-option" data-mode="always">
+        <input type="radio" name="lockMode" value="always">
+        <div class="opt-body">
+          <div class="opt-title">每次重開都要解鎖</div>
+          <div class="opt-desc">每次重開瀏覽器(分頁)就要驗證。最安全但最繁瑣。</div>
+        </div>
+      </label>
+    </div>
+
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeLockModeModal()">取消</button>
+      <button class="btn-confirm" onclick="saveLockMode()">儲存</button>
+    </div>
+  </div>
+</div>
+
 <!-- Modal: 確認登出(第二次) -->
 <div class="modal-overlay" id="logoutConfirmModal">
   <div class="modal">
@@ -1659,15 +1810,27 @@
   <span class="spinner"></span><span id="syncingText">送出中...</span>
 </div>
 
-<!-- Modal: 待送出 / 失敗紀錄列表 -->
+<!-- Modal: 歷史紀錄 -->
 <div class="modal-overlay" id="pendingModal">
-  <div class="modal" style="max-width: 420px;">
-    <h3>待送出資料</h3>
-    <p>送出失敗或離線時暫存的資料,你可以重試或編輯後重送。</p>
+  <div class="modal" style="max-width: 440px;">
+    <h3>歷史紀錄</h3>
+    <p>最近 7 天的送出紀錄。有問題的會永久保留直到處理。</p>
+
+    <div class="status-filter" id="statusFilter">
+      <button data-filter="all" class="active" onclick="setHistoryFilter('all')">全部 <span class="count" id="count-all">0</span></button>
+      <button data-filter="problems" onclick="setHistoryFilter('problems')">有問題 <span class="count" id="count-problems">0</span></button>
+      <button data-filter="sending" onclick="setHistoryFilter('sending')">送出中 <span class="count" id="count-sending">0</span></button>
+      <button data-filter="sent" onclick="setHistoryFilter('sent')">已傳送 <span class="count" id="count-sent">0</span></button>
+      <button data-filter="verified" onclick="setHistoryFilter('verified')">已比對 <span class="count" id="count-verified">0</span></button>
+      <button data-filter="duplicate" onclick="setHistoryFilter('duplicate')">重複 <span class="count" id="count-duplicate">0</span></button>
+      <button data-filter="failed" onclick="setHistoryFilter('failed')">失敗 <span class="count" id="count-failed">0</span></button>
+      <button data-filter="offline" onclick="setHistoryFilter('offline')">離線 <span class="count" id="count-offline">0</span></button>
+    </div>
+
     <div class="pending-list" id="pendingList"></div>
     <div class="modal-actions">
       <button class="btn-cancel" onclick="closePendingModal()">關閉</button>
-      <button class="btn-confirm" id="retryAllBtn" onclick="retryAll()">全部重試</button>
+      <button class="btn-confirm" id="retryAllBtn" onclick="retryAll()">重試有問題的</button>
     </div>
   </div>
 </div>
@@ -1680,12 +1843,28 @@
    ============================ */
 const STORAGE_CONFIG = "ql.config.v1";
 const STORAGE_AUTH = "ql.auth.v1";       // {endpoint, password, bioCredId}
-const STORAGE_SESSION = "ql.session.v1"; // sessionStorage: 已解鎖標記
+const STORAGE_SESSION = "ql.session.v1"; // 已解鎖標記
 const STORAGE_PENDING = "ql.pending.v1"; // 未送出 / 失敗的紀錄佇列
+const STORAGE_LOCK_MODE = "ql.lockMode.v1"; // "always" | "periodic" | "never"
+const STORAGE_LOCK_PERIOD_DAYS = "ql.lockPeriodDays.v1"; // periodic 模式的天數
+const STORAGE_LAST_UNLOCK = "ql.lastUnlock.v1"; // 最後解鎖時間(periodic 用)
 
 // 重試設定
 const MAX_RETRIES = 3;
 const RETRY_DELAY = 2000; // ms
+
+function getLockMode() {
+  return localStorage.getItem(STORAGE_LOCK_MODE) || "never"; // 預設方案 X
+}
+function setLockMode(mode) {
+  localStorage.setItem(STORAGE_LOCK_MODE, mode);
+}
+function getLockPeriodDays() {
+  return parseInt(localStorage.getItem(STORAGE_LOCK_PERIOD_DAYS) || "7", 10);
+}
+function setLockPeriodDays(days) {
+  localStorage.setItem(STORAGE_LOCK_PERIOD_DAYS, String(days));
+}
 
 const DEFAULT_DATA = {
   account: {
@@ -1773,13 +1952,49 @@ function saveAuth(a) {
 }
 
 function isUnlocked() {
-  return sessionStorage.getItem(STORAGE_SESSION) === "1";
+  const mode = getLockMode();
+
+  if (mode === "never") {
+    // 方案 X:永遠跳過解鎖 — 只要設定完就視為解鎖
+    return localStorage.getItem(STORAGE_SESSION) === "1";
+  }
+
+  if (mode === "always") {
+    // 方案 Z:每次重開瀏覽器(分頁)就要重新解鎖 — 用 sessionStorage
+    return sessionStorage.getItem(STORAGE_SESSION) === "1";
+  }
+
+  if (mode === "periodic") {
+    // 方案 Y:每 N 天才要重新解鎖一次
+    if (localStorage.getItem(STORAGE_SESSION) !== "1") return false;
+    const lastTs = parseInt(localStorage.getItem(STORAGE_LAST_UNLOCK) || "0", 10);
+    if (!lastTs) return false;
+    const days = getLockPeriodDays();
+    const expireMs = days * 24 * 60 * 60 * 1000;
+    if (Date.now() - lastTs > expireMs) {
+      // 過期了 → 需要重新解鎖
+      return false;
+    }
+    return true;
+  }
+
+  return false;
 }
+
 function setUnlocked() {
-  sessionStorage.setItem(STORAGE_SESSION, "1");
+  const mode = getLockMode();
+  if (mode === "always") {
+    sessionStorage.setItem(STORAGE_SESSION, "1");
+  } else {
+    localStorage.setItem(STORAGE_SESSION, "1");
+  }
+  localStorage.setItem(STORAGE_LAST_UNLOCK, String(Date.now()));
 }
+
 function clearUnlocked() {
+  localStorage.removeItem(STORAGE_SESSION);
   sessionStorage.removeItem(STORAGE_SESSION);
+  localStorage.removeItem(STORAGE_LAST_UNLOCK);
 }
 
 /* ============================
@@ -1822,13 +2037,30 @@ function updatePendingBadge() {
   const arr = loadPending();
   const btn = document.getElementById("pendingBtn");
   const badge = document.getElementById("pendingBadge");
-  if (arr.length > 0) {
-    btn.classList.remove("hidden");
-    btn.classList.add("has-pending");
-    badge.textContent = arr.length;
-  } else {
+  if (!btn) return;
+
+  // 歷史圖示一律顯示(改成常駐),只有完全沒紀錄才隱藏
+  if (arr.length === 0) {
     btn.classList.add("hidden");
+    return;
+  }
+  btn.classList.remove("hidden");
+
+  // 計算「有問題」的筆數:failed、duplicate、offline、sending(超過 1 分鐘還沒結果)
+  const problemCount = arr.filter(x => {
+    if (x.status === "failed" || x.status === "duplicate") return true;
+    if (x.status === "offline") return true;
+    if (x.status === "sending" && Date.now() - (x.createdAt || 0) > 60000) return true;
+    return false;
+  }).length;
+
+  if (problemCount > 0) {
+    btn.classList.add("has-pending");
+    badge.textContent = problemCount;
+    badge.style.display = "";
+  } else {
     btn.classList.remove("has-pending");
+    badge.style.display = "none";
   }
 }
 
@@ -1889,10 +2121,13 @@ function showApp() {
   document.getElementById("submitBar").classList.remove("hidden");
   renderAll();
   updateCardVisibility();
+  cleanupOldRecords();
   updatePendingBadge();
   setupOfflineDetection();
   // 進主畫面就試著補送之前失敗的(若是 sending 狀態)
   processQueue();
+  // 順便比對 sent 狀態
+  verifyAllSent();
 }
 
 /* ============================
@@ -2439,24 +2674,24 @@ function closePreview() {
 }
 
 function doSubmit() {
-  // === 樂觀回應:立刻關閉 modal、重置表單,讓使用者馬上記下一筆 ===
+  // === 靜默送出:不跳 Toast,只重置表單。狀態反映在右上角歷史紀錄圖示 ===
   const data = collectData();
   closePreview();
-  showToast("✓ 已收到,背景送出中", "success");
   resetForm();
 
-  // 把這筆加入佇列(即使送出成功,送出前會在佇列裡 1-3 秒)
   const item = {
     id: genId(),
     data: data,
     createdAt: Date.now(),
-    status: "sending",  // sending | failed | offline
+    status: "sending",  // sending | sent | verified | duplicate | failed | offline
     attempts: 0,
-    lastError: null
+    lastError: null,
+    rowNumber: null,
+    duplicateRows: null,
+    verifyAttempts: 0
   };
   addPending(item);
 
-  // 啟動背景送出
   processQueue();
 }
 
@@ -2477,15 +2712,12 @@ async function processQueue() {
   try {
     while (true) {
       const arr = loadPending();
-      // 找出可以送的(沒在重試冷卻、不是手動暫停的)
       const next = arr.find(x => x.status === "sending");
       if (!next) break;
 
-      // 離線就停下
       if (!navigator.onLine) {
         updatePending(next.id, { status: "offline", lastError: "目前離線" });
         showSyncingIndicator(false);
-        showToast("📵 離線中,有網路時會自動補送", "error");
         break;
       }
 
@@ -2493,24 +2725,33 @@ async function processQueue() {
       const result = await sendOne(next);
 
       if (result.ok) {
-        // 成功 — 從佇列移除
-        removePending(next.id);
+        // 成功(可能是新增、也可能是 Apps Script 偵測到重複)
+        if (result.duplicate) {
+          updatePending(next.id, {
+            status: "duplicate",
+            rowNumber: result.rowNumber,
+            lastError: null
+          });
+        } else {
+          updatePending(next.id, {
+            status: "sent",
+            rowNumber: result.rowNumber,
+            lastError: null
+          });
+          // 5 秒後背景比對一次
+          scheduleVerify(next.id, 5000);
+        }
       } else {
-        // 失敗 — 增加 attempts
         const attempts = (next.attempts || 0) + 1;
         if (attempts >= MAX_RETRIES) {
-          // 重試到頂,標記失敗,跳通知
           updatePending(next.id, {
             status: "failed",
             attempts: attempts,
             lastError: result.error
           });
           showSyncingIndicator(false);
-          showToast("✗ 送出失敗:" + result.error + " — 點右上角紅點處理", "error");
-          // 繼續處理下一筆
           continue;
         } else {
-          // 還能重試,顯示重試提示,等一下再戰
           showSyncingIndicator(true, `重試 ${attempts}/${MAX_RETRIES}...`);
           updatePending(next.id, { attempts: attempts, lastError: result.error });
           await sleep(RETRY_DELAY);
@@ -2520,6 +2761,7 @@ async function processQueue() {
   } finally {
     processingQueue = false;
     showSyncingIndicator(false);
+    updatePendingBadge();
   }
 }
 
@@ -2530,13 +2772,18 @@ async function sendOne(item) {
       body: JSON.stringify({
         password: auth.password,
         action: "append",
+        clientId: item.id,
         data: item.data
       }),
       headers: { "Content-Type": "text/plain;charset=utf-8" }
     });
     const result = await res.json();
     if (result.ok) {
-      return { ok: true, rowNumber: result.rowNumber };
+      return {
+        ok: true,
+        rowNumber: result.rowNumber,
+        duplicate: !!result.duplicate
+      };
     } else {
       return { ok: false, error: result.message || result.error || "未知錯誤" };
     }
@@ -2547,6 +2794,143 @@ async function sendOne(item) {
 
 function sleep(ms) {
   return new Promise(r => setTimeout(r, ms));
+}
+
+/* ============================
+   背景比對機制
+   ============================ */
+const VERIFY_DELAY_DEFAULT = 5000;
+const VERIFY_MAX_ATTEMPTS = 6;
+
+const verifyTimers = {};
+function scheduleVerify(id, delayMs) {
+  if (verifyTimers[id]) clearTimeout(verifyTimers[id]);
+  verifyTimers[id] = setTimeout(() => {
+    delete verifyTimers[id];
+    verifyOne(id);
+  }, delayMs);
+}
+
+async function verifyOne(id) {
+  const item = getPending(id);
+  if (!item || item.status !== "sent") return;
+  if (!navigator.onLine) {
+    // 等網路回來再試
+    scheduleVerify(id, 10000);
+    return;
+  }
+  const attempts = (item.verifyAttempts || 0) + 1;
+  updatePending(id, { verifyAttempts: attempts });
+
+  try {
+    const res = await fetch(auth.endpoint, {
+      method: "POST",
+      body: JSON.stringify({
+        password: auth.password,
+        action: "verify",
+        ids: [id]
+      }),
+      headers: { "Content-Type": "text/plain;charset=utf-8" }
+    });
+    const result = await res.json();
+    if (result.ok && result.found && result.found[id]) {
+      const info = result.found[id];
+      if (info.duplicateRows && info.duplicateRows.length > 1) {
+        updatePending(id, {
+          status: "duplicate",
+          rowNumber: info.rowNumber,
+          duplicateRows: info.duplicateRows
+        });
+      } else {
+        updatePending(id, {
+          status: "verified",
+          rowNumber: info.rowNumber
+        });
+      }
+      updatePendingBadge();
+    } else {
+      // 還沒比對到,可能 Google 還沒寫完 → 再試
+      if (attempts < VERIFY_MAX_ATTEMPTS) {
+        scheduleVerify(id, 10000); // 10 秒後再試
+      }
+    }
+  } catch (err) {
+    if (attempts < VERIFY_MAX_ATTEMPTS) {
+      scheduleVerify(id, 15000);
+    }
+  }
+}
+
+/**
+ * 批次比對所有「sent」狀態的紀錄 — 打開歷史頁時呼叫
+ */
+async function verifyAllSent() {
+  const arr = loadPending();
+  const toVerify = arr.filter(x => x.status === "sent");
+  if (toVerify.length === 0) return;
+  if (!navigator.onLine) return;
+
+  try {
+    const res = await fetch(auth.endpoint, {
+      method: "POST",
+      body: JSON.stringify({
+        password: auth.password,
+        action: "verify",
+        ids: toVerify.map(x => x.id)
+      }),
+      headers: { "Content-Type": "text/plain;charset=utf-8" }
+    });
+    const result = await res.json();
+    if (result.ok && result.found) {
+      for (const item of toVerify) {
+        const info = result.found[item.id];
+        if (info) {
+          if (info.duplicateRows && info.duplicateRows.length > 1) {
+            updatePending(item.id, {
+              status: "duplicate",
+              rowNumber: info.rowNumber,
+              duplicateRows: info.duplicateRows
+            });
+          } else {
+            updatePending(item.id, {
+              status: "verified",
+              rowNumber: info.rowNumber
+            });
+          }
+        }
+      }
+      updatePendingBadge();
+      // 若歷史頁正開著就重新渲染
+      if (document.getElementById("pendingModal").classList.contains("show")) {
+        renderPendingList();
+      }
+    }
+  } catch (err) {
+    // 靜默
+  }
+}
+
+/* ============================
+   清理舊紀錄(7 天)
+   ============================ */
+const CLEANUP_DAYS = 7;
+const CLEANUP_MS = CLEANUP_DAYS * 24 * 60 * 60 * 1000;
+const PROBLEM_STATUSES = ["failed", "duplicate", "offline"];
+
+function cleanupOldRecords() {
+  const arr = loadPending();
+  const now = Date.now();
+  const kept = arr.filter(item => {
+    const age = now - (item.createdAt || 0);
+    if (age < CLEANUP_MS) return true; // 7 天內全留
+    // 7 天外:有問題的留,正常的清掉
+    if (PROBLEM_STATUSES.includes(item.status)) return true;
+    return false;
+  });
+  if (kept.length !== arr.length) {
+    savePending(kept);
+    updatePendingBadge();
+  }
 }
 
 function showSyncingIndicator(show, text) {
@@ -2574,15 +2958,16 @@ function setupOfflineDetection() {
       for (const item of arr) {
         if (item.status === "offline") {
           item.status = "sending";
-          item.attempts = 0; // 重置重試次數
+          item.attempts = 0;
           changed = true;
         }
       }
       if (changed) {
         savePending(arr);
-        showToast("📶 已連線,自動補送中", "success");
         processQueue();
       }
+      // 順便比對 sent 狀態的
+      verifyAllSent();
     } else {
       bar.classList.add("show");
     }
@@ -2594,42 +2979,133 @@ function setupOfflineDetection() {
 }
 
 /* ============================
-   待送出資料對話框
+   歷史紀錄頁
    ============================ */
+let historyFilter = "all"; // all | problems | sending | sent | verified | duplicate | failed | offline
+
 function openPendingModal() {
+  historyFilter = "all";
+  // 重置篩選按鈕的 active 狀態
+  document.querySelectorAll("#statusFilter button").forEach(b => {
+    b.classList.toggle("active", b.dataset.filter === "all");
+  });
   renderPendingList();
   document.getElementById("pendingModal").classList.add("show");
+  // 開啟時統一觸發比對所有「sent」狀態的紀錄
+  verifyAllSent();
 }
+
 function closePendingModal() {
   document.getElementById("pendingModal").classList.remove("show");
 }
 
+function setHistoryFilter(f) {
+  historyFilter = f;
+  document.querySelectorAll("#statusFilter button").forEach(b => {
+    b.classList.toggle("active", b.dataset.filter === f);
+  });
+  renderPendingList();
+}
+
+function statusLabel(s) {
+  return {
+    sending: { text: "送出中", icon: "⏳", className: "sending" },
+    offline: { text: "離線", icon: "📵", className: "offline" },
+    sent: { text: "已傳送", icon: "✈", className: "sent" },
+    verified: { text: "已比對 ✓", icon: "✓", className: "verified" },
+    duplicate: { text: "重複!", icon: "⚠", className: "duplicate" },
+    failed: { text: "失敗", icon: "✗", className: "failed" }
+  }[s] || { text: s, icon: "?", className: "" };
+}
+
 function renderPendingList() {
+  // 先做清理
+  cleanupOldRecords();
+
   const list = document.getElementById("pendingList");
-  const arr = loadPending();
+  let arr = loadPending();
+
+  // 計算每種狀態的數量(用於篩選按鈕的徽章)
+  const counts = {
+    all: arr.length,
+    problems: 0,
+    sending: 0, sent: 0, verified: 0,
+    duplicate: 0, failed: 0, offline: 0
+  };
+  for (const x of arr) {
+    counts[x.status] = (counts[x.status] || 0) + 1;
+    if (x.status === "failed" || x.status === "duplicate" || x.status === "offline") counts.problems++;
+  }
+  for (const k of Object.keys(counts)) {
+    const el = document.getElementById("count-" + k);
+    if (el) el.textContent = counts[k];
+  }
+
+  // 套用篩選
+  if (historyFilter === "problems") {
+    arr = arr.filter(x => ["failed", "duplicate", "offline"].includes(x.status));
+  } else if (historyFilter !== "all") {
+    arr = arr.filter(x => x.status === historyFilter);
+  }
+
+  // 排序:新到舊
+  arr.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
   list.innerHTML = "";
 
   if (arr.length === 0) {
-    list.innerHTML = '<div class="pending-empty">沒有待送出的資料 ✨</div>';
+    list.innerHTML = '<div class="pending-empty">沒有符合條件的紀錄</div>';
     document.getElementById("retryAllBtn").style.display = "none";
     return;
   }
-  document.getElementById("retryAllBtn").style.display = "";
+
+  // 「重試有問題的」按鈕只有當有問題的紀錄存在才顯示
+  const hasProblems = arr.some(x => ["failed", "offline"].includes(x.status));
+  document.getElementById("retryAllBtn").style.display = hasProblems ? "" : "none";
 
   for (const item of arr) {
     const el = document.createElement("div");
-    el.className = "pending-item";
+    const sl = statusLabel(item.status);
+    el.className = "pending-item status-" + item.status;
     const t = new Date(item.createdAt);
     const timeStr = `${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,"0")}:${String(t.getMinutes()).padStart(2,"0")}`;
-    let statusLabel = "";
-    if (item.status === "sending") statusLabel = "送出中...";
-    else if (item.status === "offline") statusLabel = "📵 離線";
-    else if (item.status === "failed") statusLabel = "✗ 失敗";
+
+    // 操作按鈕(根據狀態)
+    let actionsHtml = "";
+    if (item.status === "failed" || item.status === "offline") {
+      actionsHtml = `
+        <div class="actions">
+          <button class="retry" onclick="retryOne('${item.id}')">重新送出</button>
+          <button class="edit" onclick="editAndRetry('${item.id}')">編輯後重送</button>
+          <button class="discard" onclick="discardOne('${item.id}')">捨棄</button>
+        </div>
+      `;
+    } else if (item.status === "duplicate") {
+      actionsHtml = `
+        <div class="actions">
+          <button class="discard" onclick="discardOne('${item.id}')">不再顯示</button>
+        </div>
+      `;
+    } else if (item.status === "sent") {
+      actionsHtml = `
+        <div class="actions">
+          <button class="discard" onclick="verifyOne('${item.id}')">手動比對</button>
+        </div>
+      `;
+    }
+
+    // 重複紀錄的列號顯示
+    let dupInfo = "";
+    if (item.status === "duplicate" && item.duplicateRows && item.duplicateRows.length > 1) {
+      dupInfo = `<div class="row"><span class="k" style="color:#8a6914;">重複列</span><span class="v" style="color:#8a6914;">第 ${item.duplicateRows.join("、")} 列</span></div>`;
+    } else if (item.rowNumber) {
+      dupInfo = `<div class="row"><span class="k">列號</span><span class="v">第 ${item.rowNumber} 列</span></div>`;
+    }
 
     el.innerHTML = `
       <div class="meta">
-        <span>記錄於 ${timeStr}</span>
-        <span>${statusLabel}</span>
+        <span>${timeStr}</span>
+        <span class="status-tag ${sl.className}">${sl.icon} ${sl.text}</span>
       </div>
       <div class="data">
         ${item.data.date ? `<div class="row"><span class="k">補登日期</span><span class="v">${escapeHtml(item.data.date)}</span></div>` : ""}
@@ -2638,13 +3114,10 @@ function renderPendingList() {
         <div class="row"><span class="k">類別</span><span class="v">${escapeHtml(item.data.category)}</span></div>
         <div class="row"><span class="k">支付</span><span class="v">${escapeHtml(item.data.payment)}${item.data.card ? " / " + escapeHtml(item.data.card) : ""}</span></div>
         ${item.data.note ? `<div class="row"><span class="k">備註</span><span class="v">${escapeHtml(item.data.note)}</span></div>` : ""}
-        ${item.lastError ? `<div class="row"><span class="k" style="color:var(--danger);">錯誤</span><span class="v" style="color:var(--danger);">${escapeHtml(item.lastError)}</span></div>` : ""}
+        ${dupInfo}
+        ${item.lastError && item.status === "failed" ? `<div class="row"><span class="k" style="color:var(--danger);">錯誤</span><span class="v" style="color:var(--danger);">${escapeHtml(item.lastError)}</span></div>` : ""}
       </div>
-      <div class="actions">
-        <button class="retry" onclick="retryOne('${item.id}')">重新送出</button>
-        <button class="edit" onclick="editAndRetry('${item.id}')">編輯後重送</button>
-        <button class="discard" onclick="discardOne('${item.id}')">捨棄</button>
-      </div>
+      ${actionsHtml}
     `;
     list.appendChild(el);
   }
@@ -2661,31 +3134,32 @@ function retryOne(id) {
 
 function retryAll() {
   const arr = loadPending();
+  let any = false;
   for (const item of arr) {
-    if (item.status !== "sending") {
+    if (item.status === "failed" || item.status === "offline") {
       updatePending(item.id, { status: "sending", attempts: 0, lastError: null });
+      any = true;
     }
   }
-  renderPendingList();
-  processQueue();
-  showToast("已重新送出所有待處理資料", "success");
+  if (any) {
+    renderPendingList();
+    processQueue();
+    showToast("已重新送出有問題的資料", "success");
+  }
 }
 
 function editAndRetry(id) {
   const item = getPending(id);
   if (!item) return;
-  // 把資料填回主畫面
   fillFormFromData(item.data);
-  // 從佇列移除
   removePending(id);
   closePendingModal();
   showToast("已填回表單,可修改後再送出", "success");
-  // 滾到頂
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function discardOne(id) {
-  if (!confirm("確定要捨棄這筆紀錄嗎?捨棄後資料會永久消失。")) return;
+  if (!confirm("捨棄這筆紀錄?(已寫入試算表的資料不會被影響,只是不再在 App 顯示)")) return;
   removePending(id);
   renderPendingList();
 }
@@ -2741,6 +3215,7 @@ document.getElementById("modalInput").addEventListener("keydown", (e) => {
    設定頁
    ============================ */
 function openSettings() {
+  updateLockModeLabel();
   document.getElementById("settingsModal").classList.add("show");
 }
 function closeSettings() {
@@ -2947,6 +3422,73 @@ function doReset() {
   updateCardVisibility();
   closeResetConfirm2();
   showToast("✓ 已還原原廠選項", "success");
+}
+
+/* ============================
+   解鎖方式設定
+   ============================ */
+function openLockModeModal() {
+  closeSettings();
+  const currentMode = getLockMode();
+  document.querySelectorAll('input[name="lockMode"]').forEach(r => {
+    r.checked = (r.value === currentMode);
+  });
+  document.getElementById("lockPeriodInput").value = getLockPeriodDays();
+  document.getElementById("lockModeModal").classList.add("show");
+}
+
+function closeLockModeModal() {
+  document.getElementById("lockModeModal").classList.remove("show");
+}
+
+function saveLockMode() {
+  const checked = document.querySelector('input[name="lockMode"]:checked');
+  if (!checked) { showToast("請選擇一個方式", "error"); return; }
+  const newMode = checked.value;
+  const oldMode = getLockMode();
+
+  if (newMode === "periodic") {
+    const days = parseInt(document.getElementById("lockPeriodInput").value, 10);
+    if (isNaN(days) || days < 1 || days > 365) {
+      showToast("天數要在 1-365 之間", "error");
+      return;
+    }
+    setLockPeriodDays(days);
+  }
+
+  setLockMode(newMode);
+
+  // 切換後處理 session
+  if (newMode === "always") {
+    // 切到 always:把 localStorage 的 session 移到 sessionStorage
+    if (localStorage.getItem(STORAGE_SESSION) === "1") {
+      sessionStorage.setItem(STORAGE_SESSION, "1");
+      localStorage.removeItem(STORAGE_SESSION);
+    }
+  } else {
+    // 切到 never 或 periodic:確保有 localStorage 的解鎖標記
+    if (sessionStorage.getItem(STORAGE_SESSION) === "1" || isUnlocked()) {
+      localStorage.setItem(STORAGE_SESSION, "1");
+      sessionStorage.removeItem(STORAGE_SESSION);
+      if (newMode === "periodic") {
+        localStorage.setItem(STORAGE_LAST_UNLOCK, String(Date.now()));
+      }
+    }
+  }
+
+  updateLockModeLabel();
+  closeLockModeModal();
+  showToast("已儲存解鎖方式", "success");
+}
+
+function updateLockModeLabel() {
+  const el = document.getElementById("lockModeLabel");
+  if (!el) return;
+  const mode = getLockMode();
+  if (mode === "never") el.textContent = "完全跳過";
+  else if (mode === "always") el.textContent = "每次重開";
+  else if (mode === "periodic") el.textContent = `每 ${getLockPeriodDays()} 天`;
+  else el.textContent = "";
 }
 
 /* ============================
