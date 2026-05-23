@@ -485,27 +485,32 @@
   }
   .lock-mode-option .opt-body {
     flex: 1;
+    min-width: 0;
   }
   .lock-mode-option .opt-title {
     font-size: 14px;
     font-weight: 600;
-    margin-bottom: 2px;
+    margin-bottom: 4px;
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
   }
   .lock-mode-option .opt-desc {
     font-size: 12px;
     color: var(--ink-soft);
-    line-height: 1.5;
+    line-height: 1.6;
+    word-break: break-word;
   }
   .lock-mode-option .recommend {
     background: var(--accent);
     color: white;
     font-size: 10px;
-    padding: 1px 6px;
+    padding: 2px 8px;
     border-radius: 999px;
     font-weight: 500;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
   /* ===== 歷史紀錄篩選按鈕 ===== */
