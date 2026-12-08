@@ -1406,7 +1406,7 @@
 
   <div class="card">
     <div class="card-label"><span class="name"><span class="zh">金額</span><span class="req">*</span></span></div>
-    <input type="number" inputmode="numeric" class="text-input amount-input" id="amountInput" placeholder="0">
+    <input type="number" inputmode="numeric" class="text-input amount-input" id="amountInput" placeholder="0"><label for="ledgerCurrency">幣別</label> <select id="ledgerCurrency" onchange="ledgerFxInputs();ledgerWake(true)"><option value="TWD">TWD 新台幣</option><option value="JPY">JPY 日圓</option><option value="USD">USD 美元</option></select><div id="ledgerFxControls" hidden><label>牌價日 <input type="date" id="ledgerQuoteDay"></label> <label>每 1 外幣兌台幣 <input type="number" id="ledgerRate" inputmode="decimal" min="0" step="any"></label> <button type="button" onclick="ledgerSaveQuote()">存入匯率快取</button><div id="ledgerRateHint" role="status">沒有可用匯率時，先保留本機待傳。自動查每日參考匯率（Frankfurter，非臺銀牌告）；查無當日資料，用不晚於消費日的最新匯率暫估。取得當日匯率後，只補正同一流水號且仍是原始暫估公式的金額；不增加分頁。查詢只傳幣別和月份，不傳記帳內容。</div></div>
   </div>
 
   <!-- 帳目 -->
@@ -2054,7 +2054,7 @@ function updatePendingBadge() {
   // 計算「有問題」的筆數:failed、duplicate、offline、sending(超過 1 分鐘還沒結果)
   const problemCount = arr.filter(x => {
     if (x.status === "failed" || x.status === "duplicate") return true;
-    if (x.status === "offline") return true;
+    if (["offline","pending-fx","provisional-fx","blocked-fx"].includes(x.status)) return true;
     if (x.status === "sending" && Date.now() - (x.createdAt || 0) > 60000) return true;
     return false;
   }).length;
@@ -2644,6 +2644,7 @@ function openPreview() {
   const data = collectData();
   const body = document.getElementById("previewBody");
   body.innerHTML = "";
+  if (data.currency) data.amount = data.currency+" "+data.amount;
   const labels = {
     date: "補登日期", amount: "金額", account: "帳目",
     category: "類別", payment: "支付方式", card: "卡別", note: "備註"
@@ -2659,6 +2660,7 @@ function openPreview() {
 }
 
 function collectData() {
+  const currency = document.getElementById("ledgerCurrency").value;
   const resolveOther = (field) => {
     if (selected[field] === "__other__") return selected[field + "Custom"] || "";
     return selected[field] || "";
@@ -2666,6 +2668,7 @@ function collectData() {
   return {
     date: document.getElementById("dateInput").value || "",
     amount: document.getElementById("amountInput").value || "",
+    ...(currency === "TWD" ? {} : { currency }),
     account: selected.account || "",
     category: resolveOther("category"),
     payment: resolveOther("payment"),
@@ -2681,11 +2684,18 @@ function closePreview() {
 function doSubmit() {
   // === 靜默送出:不跳 Toast,只重置表單。狀態反映在右上角歷史紀錄圖示 ===
   const data = collectData();
-  closePreview();
-  resetForm();
+  const currency = data.currency || "TWD";
+  if (currency !== "TWD") {
+    data.date = data.date || ledgerToday();
+    const significant = currency === "JPY" ? /^-?[0-9]{1,9}$/ : /^-?[0-9]{1,9}(?:\.[0-9]{1,2})?$/;
+    if (!significant.test(data.amount) || Number(data.amount) === 0 || data.date > ledgerToday()) { showToast("請核對原幣金額與消費日", "error"); return; }
+    const cached = ledgerFindQuote(currency,data.date);
+    data.quote = cached && cached.date===data.date ? cached : null;
+    data.originalAmount = data.amount;
+  }
 
   const item = {
-    id: genId(),
+    id: (currency === "JPY" ? "JP_" : currency === "USD" ? "US_" : "") + genId(),
     data: data,
     createdAt: Date.now(),
     status: "sending",  // sending | sent | verified | duplicate | failed | offline
@@ -2695,9 +2705,12 @@ function doSubmit() {
     duplicateRows: null,
     verifyAttempts: 0
   };
-  addPending(item);
-
+  if (currency !== "TWD" && !data.quote) { item.status="pending-fx"; item.lastError="待匯率，尚未送出"; }
+  try { addPending(item); } catch (_) { showToast("本機儲存失敗，尚未送出", "error"); return; }
+  closePreview();
+  resetForm();
   processQueue();
+  if (currency !== "TWD") ledgerWake(true);
 }
 
 function finalSubmit() {
@@ -2729,7 +2742,9 @@ async function processQueue() {
       showSyncingIndicator(true, "送出中...");
       const result = await sendOne(next);
 
-      if (result.ok) {
+      if (result.ok && next.data.currency && result.fxVerified) {
+        updatePending(next.id,{status:next.data.quote.date===next.data.date?"verified":"provisional-fx",rowNumber:result.rowNumber,autoFx:result.autoFx,lastError:null});
+      } else if (result.ok && !next.data.currency) {
         // 成功(可能是新增、也可能是 Apps Script 偵測到重複)
         if (result.duplicate) {
           updatePending(next.id, {
@@ -2747,6 +2762,7 @@ async function processQueue() {
           scheduleVerify(next.id, 5000);
         }
       } else {
+        if (next.data.currency && /^(?:BAD_|FX_MISMATCH|UNKNOWN_ACTION|AUTH_FAILED|USE_APPEND_FX|SHEET_NOT_FOUND)/.test(result.code||"")) { updatePending(next.id,{status:"blocked-fx",lastError:result.error}); continue; }
         const attempts = (next.attempts || 0) + 1;
         if (attempts >= MAX_RETRIES) {
           updatePending(next.id, {
@@ -2776,7 +2792,7 @@ async function sendOne(item) {
       method: "POST",
       body: JSON.stringify({
         password: auth.password,
-        action: "append",
+        action: item.data.currency ? "appendFx" : "append",
         clientId: item.id,
         data: item.data
       }),
@@ -2787,10 +2803,11 @@ async function sendOne(item) {
       return {
         ok: true,
         rowNumber: result.rowNumber,
-        duplicate: !!result.duplicate
+        duplicate: !!result.duplicate,
+        fxVerified: result.fxVerified === true,autoFx:result.autoFx===true
       };
     } else {
-      return { ok: false, error: result.message || result.error || "未知錯誤" };
+      return { ok: false, code: result.error, error: result.message || result.error || "未知錯誤" };
     }
   } catch (err) {
     return { ok: false, error: "網路錯誤: " + err.message };
@@ -2920,7 +2937,7 @@ async function verifyAllSent() {
    ============================ */
 const CLEANUP_DAYS = 7;
 const CLEANUP_MS = CLEANUP_DAYS * 24 * 60 * 60 * 1000;
-const PROBLEM_STATUSES = ["failed", "duplicate", "offline"];
+const PROBLEM_STATUSES = ["failed", "duplicate", "offline","pending-fx","provisional-fx","blocked-fx","sending","sent"];
 
 function cleanupOldRecords() {
   const arr = loadPending();
@@ -2973,6 +2990,7 @@ function setupOfflineDetection() {
       }
       // 順便比對 sent 狀態的
       verifyAllSent();
+      ledgerWake();
     } else {
       bar.classList.add("show");
     }
@@ -3015,6 +3033,9 @@ function setHistoryFilter(f) {
 function statusLabel(s) {
   return {
     sending: { text: "送出中", icon: "⏳", className: "sending" },
+    "pending-fx": {text:"待匯率，尚未入帳",icon:"⏳",className:"offline"},
+    "provisional-fx": {text:"以最近匯率暫估入帳",icon:"⚠",className:"offline"},
+    "blocked-fx": {text:"待人工核對，未覆寫",icon:"⚠",className:"offline"},
     offline: { text: "離線", icon: "📵", className: "offline" },
     sent: { text: "已傳送", icon: "✈", className: "sent" },
     verified: { text: "已比對 ✓", icon: "✓", className: "verified" },
@@ -3039,7 +3060,7 @@ function renderPendingList() {
   };
   for (const x of arr) {
     counts[x.status] = (counts[x.status] || 0) + 1;
-    if (x.status === "failed" || x.status === "duplicate" || x.status === "offline") counts.problems++;
+    if (["failed","duplicate","offline","pending-fx","provisional-fx","blocked-fx"].includes(x.status)) counts.problems++;
   }
   for (const k of Object.keys(counts)) {
     const el = document.getElementById("count-" + k);
@@ -3048,7 +3069,7 @@ function renderPendingList() {
 
   // 套用篩選
   if (historyFilter === "problems") {
-    arr = arr.filter(x => ["failed", "duplicate", "offline"].includes(x.status));
+    arr = arr.filter(x => ["failed","duplicate","offline","pending-fx","provisional-fx","blocked-fx"].includes(x.status));
   } else if (historyFilter !== "all") {
     arr = arr.filter(x => x.status === historyFilter);
   }
@@ -3077,7 +3098,9 @@ function renderPendingList() {
 
     // 操作按鈕(根據狀態)
     let actionsHtml = "";
-    if (item.status === "failed" || item.status === "offline") {
+    if (item.data.currency && ["failed","offline"].includes(item.status)) {
+      if (/^(?:JP|US)_p_[A-Za-z0-9_]{8,50}$/.test(item.id)) actionsHtml = '<div class="actions"><button class="retry" data-ledger-retry="'+item.id+'">以原流水號重試</button></div>';
+    } else if (item.status === "failed" || item.status === "offline") {
       actionsHtml = `
         <div class="actions">
           <button class="retry" onclick="retryOne('${item.id}')">重新送出</button>
@@ -3114,16 +3137,19 @@ function renderPendingList() {
       </div>
       <div class="data">
         ${item.data.date ? `<div class="row"><span class="k">補登日期</span><span class="v">${escapeHtml(item.data.date)}</span></div>` : ""}
-        <div class="row"><span class="k">金額</span><span class="v">$${escapeHtml(item.data.amount)}</span></div>
+        <div class="row"><span class="k">金額</span><span class="v">${escapeHtml(item.data.currency ? item.data.currency+" "+item.data.amount : "$"+item.data.amount)}</span></div>
         <div class="row"><span class="k">帳目</span><span class="v">${escapeHtml(item.data.account)}</span></div>
         <div class="row"><span class="k">類別</span><span class="v">${escapeHtml(item.data.category)}</span></div>
         <div class="row"><span class="k">支付</span><span class="v">${escapeHtml(item.data.payment)}${item.data.card ? " / " + escapeHtml(item.data.card) : ""}</span></div>
         ${item.data.note ? `<div class="row"><span class="k">備註</span><span class="v">${escapeHtml(item.data.note)}</span></div>` : ""}
+        ${item.data.currency ? ledgerHistoryFx(item) : ""}
         ${dupInfo}
         ${item.lastError && item.status === "failed" ? `<div class="row"><span class="k" style="color:var(--danger);">錯誤</span><span class="v" style="color:var(--danger);">${escapeHtml(item.lastError)}</span></div>` : ""}
       </div>
       ${actionsHtml}
     `;
+    const ledgerRetry=el.querySelector("[data-ledger-retry]");
+    if(ledgerRetry) ledgerRetry.addEventListener("click",()=>retryOne(item.id));
     list.appendChild(el);
   }
 }
@@ -3131,6 +3157,7 @@ function renderPendingList() {
 function retryOne(id) {
   const item = getPending(id);
   if (!item) return;
+  if (item.data.currency && !item.data.quote) { ledgerWake(); return; }
   updatePending(id, { status: "sending", attempts: 0, lastError: null });
   renderPendingList();
   updatePendingBadge();
@@ -3156,6 +3183,7 @@ function retryAll() {
 function editAndRetry(id) {
   const item = getPending(id);
   if (!item) return;
+  if (item.data.currency) { showToast("外幣請以同流水號重試，不建立新筆", "error"); return; }
   fillFormFromData(item.data);
   removePending(id);
   closePendingModal();
@@ -3973,6 +4001,142 @@ document.addEventListener("DOMContentLoaded", () => {
 /* ============================
    啟動
    ============================ */
+
+const LEDGER_RATE_CACHE = "ql.foreignQuotes.v1";
+let ledgerWakeAt = 0;
+function ledgerToday(){
+  return new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Taipei",year:"numeric",month:"2-digit",day:"2-digit"})
+    .formatToParts(new Date()).filter(p=>["year","month","day"].includes(p.type)).sort((a,b)=>["year","month","day"].indexOf(a.type)-["year","month","day"].indexOf(b.type)).map(p=>p.value).join("-");
+}
+function ledgerFxInputs(){
+  const currency=document.getElementById("ledgerCurrency").value;
+  document.getElementById("ledgerFxControls").hidden = currency==="TWD";
+  document.getElementById("amountInput").step=currency==="USD"?"0.01":currency==="JPY"?"1":"any";
+  const input=document.getElementById("ledgerQuoteDay");
+  if(!input.value) input.value=document.getElementById("dateInput").value||ledgerToday();
+}
+function ledgerRates(){
+  try { const v=JSON.parse(localStorage.getItem(LEDGER_RATE_CACHE)||"{}");return v && typeof v==="object"?v:{}; }
+  catch(_){ return {}; }
+}
+function ledgerFindQuote(currency,date){
+  const quotes=ledgerRates();
+  const match=Object.keys(quotes).filter(k=>k.startsWith(currency+":")&&k.slice(4)<=date&&quotes[k]&&Number(quotes[k].rate)>0).sort().pop();
+  return match?quotes[match]:null;
+}
+function ledgerSaveQuote(){
+  const currency=document.getElementById("ledgerCurrency").value;
+  const day=document.getElementById("ledgerQuoteDay").value;
+  const rate=document.getElementById("ledgerRate").value.trim();
+  if(!["JPY","USD"].includes(currency)||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>ledgerToday()||!/^\d{1,4}(?:\.\d{1,8})?$/.test(rate)||Number(rate)<=0){
+    showToast("請輸入有效牌價日期與每單位台幣匯率","error"); return;
+  }
+  const q=ledgerRates();
+  q[currency+":"+day]={date:day,rate,source:"manual"};
+  try{localStorage.setItem(LEDGER_RATE_CACHE,JSON.stringify(q));}
+  catch(_){showToast("匯率未保存，請保留原畫面","error");return;}
+  const affected=loadPending().filter(x=>x.status==="provisional-fx"&&x.data&&x.data.currency===currency&&x.data.date===day).length;
+  if(affected) showToast(affected+" 筆暫估已有當日率；未覆蓋試算表，請按原流水號核對","success");
+  else showToast("匯率已存入此瀏覽器","success");
+  ledgerWake(true);
+}
+const ledgerRateRequests = new Map();
+const ledgerRateAttempts = new Map();
+function ledgerMonthBounds(day){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>ledgerToday()) return null;
+  const dt=new Date(day+"T00:00:00Z");
+  if(!Number.isFinite(dt.getTime())||dt.toISOString().slice(0,10)!==day) return null;
+  const from=new Date(Date.UTC(dt.getUTCFullYear(),dt.getUTCMonth(),1)-7*86400000).toISOString().slice(0,10);
+  const end=new Date(Date.UTC(dt.getUTCFullYear(),dt.getUTCMonth()+1,0)).toISOString().slice(0,10);
+  return {from,to:end};
+}
+async function ledgerRefreshRates(currency,day){
+  const bounds=ledgerMonthBounds(day);
+  if(!bounds||!["JPY","USD"].includes(currency))return;
+  const key=currency+":"+day.slice(0,7);
+  if(ledgerRateRequests.has(key))return ledgerRateRequests.get(key);
+  if(Date.now()-(ledgerRateAttempts.get(key)||0)<600000)return;
+  ledgerRateAttempts.set(key,Date.now());
+  const request=(async()=>{
+    const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),4000);
+    try{
+      const u=new URL("https://api.frankfurter.dev/v2/rates");
+      u.search=new URLSearchParams({base:currency,quotes:"TWD",from:bounds.from,to:bounds.to});
+      const resp=await fetch(u,{credentials:"omit",referrerPolicy:"no-referrer",signal:ctl.signal});
+      if(!resp.ok)return;
+      const values=await resp.json();
+      if(!Array.isArray(values)||values.length>50)return;
+      const cache=ledgerRates();
+      for(const val of values){
+        if(!val||val.base!==currency||val.quote!=="TWD"||typeof val.date!=="string"||val.date<bounds.from||val.date>bounds.to||!ledgerMonthBounds(val.date)||typeof val.rate!=="number"||!Number.isFinite(val.rate)||val.rate<=0||val.rate>=10000)continue;
+        const rate=val.rate.toFixed(8).replace(/0+$/,"").replace(/\.$/,"");
+        if(Number(rate)<=0)continue;
+        const own=currency+":"+val.date;
+        if(!cache[own]||cache[own].source!=="manual")cache[own]={date:val.date,rate,source:"frankfurter"};
+      }
+      localStorage.setItem(LEDGER_RATE_CACHE,JSON.stringify(cache));
+    }catch(_){}finally{clearTimeout(timer);}
+  })();
+  ledgerRateRequests.set(key,request);
+  try{await request;}finally{ledgerRateRequests.delete(key);}
+}
+const ledgerFinalizing=new Set();
+async function ledgerTryFinalize(item,quote){
+  if(ledgerFinalizing.has(item.id))return;
+  ledgerFinalizing.add(item.id);
+  try {
+    const resp=await fetch(auth.endpoint,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({password:auth.password,action:"finalizeFx",clientId:item.id,data:{currency:item.data.currency,date:item.data.date,originalAmount:item.data.originalAmount,estimate:item.data.quote,quote}})});
+    const x=await resp.json();
+    if(x.ok===true&&x.fxFinalized===true){
+      updatePending(item.id,{status:"verified",exactQuote:quote,lastError:null,rowNumber:x.rowNumber});
+      updatePendingBadge();
+    }else if (["FX_FINAL_MISMATCH","FX_FINAL_CONFLICT","BAD_FX_FINAL"].includes(x.error)){
+      updatePending(item.id,{status:"blocked-fx",lastError:x.message});
+      updatePendingBadge();
+    }
+  } catch(_) {} finally {ledgerFinalizing.delete(item.id);}
+}
+async function ledgerWake(force){
+  const now=Date.now();
+  if(!auth || !navigator.onLine || (!force && now-ledgerWakeAt<5000)) return;
+  ledgerWakeAt=now;
+  const jobs=new Map(), current=document.getElementById("ledgerCurrency")?.value;
+  const put=(currency,date)=>{ if(["JPY","USD"].includes(currency)&&typeof date==="string") jobs.set(currency+":"+date.slice(0,7),[currency,date]); };
+  put(current,document.getElementById("dateInput")?.value||ledgerToday());
+  for(const item of loadPending()){
+    if(item.data&&(item.status==="pending-fx"||item.status==="provisional-fx")) put(item.data.currency,item.data.date);
+  }
+  await Promise.all(Array.from(jobs.values()).slice(0,12).map(([currency,date])=>ledgerRefreshRates(currency,date)));
+  let queued=false;
+  const finalize=[];
+  for(const item of loadPending()){
+    if(!item.data||!item.data.currency) continue;
+    if(item.status==="pending-fx"){
+      const quote=ledgerFindQuote(item.data.currency,item.data.date);
+      if(!quote)continue;
+      updatePending(item.id,{data:{...item.data,quote},status:"sending",attempts:0,lastError:null});
+      queued=true;
+    } else if(item.status==="provisional-fx"&&item.autoFx){
+      const q=ledgerFindQuote(item.data.currency,item.data.date);
+      if(q&&q.date===item.data.date) finalize.push([item,q]);
+    } else if(item.status==="failed"&&item.data.quote&&(!item.lastResume||now-item.lastResume>3600000)){
+      updatePending(item.id,{status:"sending",attempts:0,lastError:null,lastResume:now});
+      queued=true;
+    }
+  }
+  if(queued) {updatePendingBadge();processQueue();}
+  for(const [item,q] of finalize.slice(0,8)) await ledgerTryFinalize(item,q);
+}
+
+function ledgerHistoryFx(item){
+  const d=item.data;
+  const own=escapeHtml(String(item.id));
+  const quote=item.exactQuote||d.quote;
+  const details=quote?escapeHtml(quote.date+"・"+quote.rate+"・"+(quote.source==="manual"?"手動":"Frankfurter 參考")):"未取得匯率";
+  const checked=ledgerFindQuote(d.currency,d.date);
+  const suggest=item.status==="provisional-fx"&&checked&&checked.date===d.date?"；有新匯率 "+escapeHtml(checked.rate)+"，尚待核對補正":"";
+  return '<div class="row"><span class="k">原流水號／匯率</span><span class="v">'+own+'；'+details+suggest+'</span></div>';
+}
 boot();
 </script>
 
