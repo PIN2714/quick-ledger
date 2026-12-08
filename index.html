@@ -1832,20 +1832,15 @@
     <p>最近 7 天的送出紀錄。有問題的會永久保留直到處理。</p>
 
     <div class="status-filter" id="statusFilter">
-      <button data-filter="all" class="active" onclick="setHistoryFilter('all')">全部 <span class="count" id="count-all">0</span></button>
-      <button data-filter="problems" onclick="setHistoryFilter('problems')">有問題 <span class="count" id="count-problems">0</span></button>
-      <button data-filter="sending" onclick="setHistoryFilter('sending')">送出中 <span class="count" id="count-sending">0</span></button>
-      <button data-filter="sent" onclick="setHistoryFilter('sent')">已傳送 <span class="count" id="count-sent">0</span></button>
-      <button data-filter="verified" onclick="setHistoryFilter('verified')">已比對 <span class="count" id="count-verified">0</span></button>
-      <button data-filter="duplicate" onclick="setHistoryFilter('duplicate')">重複 <span class="count" id="count-duplicate">0</span></button>
-      <button data-filter="failed" onclick="setHistoryFilter('failed')">失敗 <span class="count" id="count-failed">0</span></button>
-      <button data-filter="offline" onclick="setHistoryFilter('offline')">離線 <span class="count" id="count-offline">0</span></button>
-    </div>
+      <button data-filter="auto" onclick="setHistoryFilter('auto')">待自動重送 <span class="count" id="count-auto">0</span></button>
+      <button data-filter="manual" onclick="setHistoryFilter('manual')">需手動查看 <span class="count" id="count-manual">0</span></button>
+      <button data-filter="done" onclick="setHistoryFilter('done')">已比對 <span class="count" id="count-done">0</span></button>
+    </div><div class="status-filter" id="statusSubFilter" role="group" aria-label="歷史子分類"></div>
 
     <div class="pending-list" id="pendingList"></div>
     <div class="modal-actions">
       <button class="btn-cancel" onclick="closePendingModal()">關閉</button>
-      <button class="btn-confirm" id="retryAllBtn" onclick="retryAll()">重試有問題的</button>
+      <button class="btn-confirm" id="retryAllBtn" onclick="retryAll()">重送排隊項目</button>
     </div>
   </div>
 </div>
@@ -2063,10 +2058,9 @@ function updatePendingBadge() {
 
   // 計算「有問題」的筆數:failed、duplicate、offline、sending(超過 1 分鐘還沒結果)
   const problemCount = arr.filter(x => {
-    if (x.status === "failed" || x.status === "duplicate") return true;
-    if (["offline","pending-fx","provisional-fx","blocked-fx"].includes(x.status)) return true;
-    if (x.status === "sending" && Date.now() - (x.createdAt || 0) > 60000) return true;
-    return false;
+    const group=ledgerHistoryGroup(x);
+    if(group==="done"||group==="check")return false;
+    return x.status!=="sending" || Date.now()-(x.createdAt||0)>60000;
   }).length;
 
   if (problemCount > 0) {
@@ -2707,7 +2701,7 @@ function doSubmit() {
     id: (LEDGER_FX_CURRENCIES[currency]?.[1] || "") + genId(),
     data: data,
     createdAt: Date.now(),
-    status: "sending",  // sending | sent | verified | duplicate | failed | offline
+    status: "sending", needsVerify:false,
     attempts: 0,
     lastError: null,
     rowNumber: null,
@@ -2731,97 +2725,169 @@ function finalSubmit() {
 /* ============================
    背景送出佇列
    ============================ */
-let processingQueue = false;
 
-async function processQueue() {
-  if (processingQueue) return;
-  processingQueue = true;
+const LEDGER_RETRY_WINDOWS=3, LEDGER_RETRY_PAUSE=60000, LEDGER_FETCH_MS=8000;
+function ledgerIsFx(item){return !!item?.data?.currency&&item.data.currency!=="TWD";}
+function ledgerSendable(item){
+  const d=item?.data,id=item?.id;
+  if(!d||typeof id!=="string"||typeof d.amount!=="string"||!d.amount.trim()||!Number.isFinite(Number(d.amount))||
+     typeof d.account!=="string"||!d.account.trim()||typeof d.category!=="string"||!d.category.trim()||typeof d.payment!=="string"||!d.payment.trim())return false;
+  if(!ledgerIsFx(item))return /^p_\d{8,16}_[a-z0-9]{1,20}$/.test(id);
+  const q=d.quote;return ledgerIdMatches_(d.currency,id)&&ledgerAmountPattern_(d.currency).test(d.amount)&&Number(d.amount)!==0&&d.originalAmount===d.amount&&
+    /^\d{4}-\d{2}-\d{2}$/.test(d.date)&&!!q&&/^\d{4}-\d{2}-\d{2}$/.test(q.date)&&q.date<=d.date&&/^\d{1,4}(?:\.\d{1,8})?$/.test(String(q.rate))&&Number(q.rate)>0&&["manual","frankfurter"].includes(q.source);
+}
+function ledgerTransient(item){
+  if(item.status==="offline"||item.status==="retry-wait")return true;
+  if(item.status!=="failed")return false;
+  if(item.failureCode)return /^(?:NET|TIMEOUT|HTTP_408|HTTP_429|HTTP_5\d\d|RATE_LIMIT|WRITE_BUSY)$/.test(item.failureCode);
+  return /^(?:網路錯誤[:：]\s*(?:Failed to fetch|NetworkError when attempting to fetch resource\.?|Load failed|The network connection was lost\.?|Network request failed|(?:net::)?ERR_(?:CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_TIMED_OUT|INTERNET_DISCONNECTED)|network error|timed? ?out|timeout|取消請求)|目前離線|連線逾時)(?:[\s.!。]*$)/i.test(String(item.lastError||""));
+}
+function ledgerQueueCanResume(item,now=Date.now()){
+  return ledgerSendable(item)&&ledgerTransient(item)&&Number(item.retryWindows||0)<LEDGER_RETRY_WINDOWS&&Number(item.retryAfter||0)<=now;
+}
+function ledgerHistoryGroup(item){
+  if(item.status==="pending-fx"||item.status==="provisional-fx"||((item.status==="offline"||item.status==="sending")&&ledgerIsFx(item)&&!item.data.quote))return "fx";
+  if(item.status==="sent")return "check";
+  if(item.status==="verified"||item.status==="exists")return "done";
+  if(item.status==="duplicate")return Array.isArray(item.duplicateRows)&&item.duplicateRows.length>1?"duplicates":"check";
+  if((item.status==="sending"||ledgerTransient(item))&&ledgerSendable(item)&&Number(item.retryWindows||0)<LEDGER_RETRY_WINDOWS)return "retry";
+  return "manual";
+}
 
-  try {
-    while (true) {
-      const arr = loadPending();
-      const next = arr.find(x => x.status === "sending");
-      if (!next) break;
+const LEDGER_HISTORY_TAB={
+  auto:{all:"全部",retry:"待重送",sending:"送出中",fx:"待匯率",estimate:"已暫估",check:"待比對"},
+  manual:{all:"全部",access:"授權／設定",invalid:"欄位／資料",exhausted:"重試用完",duplicates:"多列重複",other:"其他"},
+  done:{all:"全部",confirmed:"確認入帳",exists:"原筆已存在"}
+};
+function ledgerHistoryBucket(i){
+  const g=ledgerHistoryGroup(i),s=i.status;
+  if(g==="done")return ["done",s==="exists"?"exists":"confirmed"];
+  if(g==="check")return ["auto","check"];
+  if(g==="retry")return ["auto",s==="sending"?"sending":"retry"];
+  if(g==="fx")return ["auto",s==="provisional-fx"?"estimate":"fx"];
+  if(g==="duplicates")return ["manual","duplicates"];
+  if(ledgerTransient(i)&&Number(i.retryWindows||0)>=LEDGER_RETRY_WINDOWS)return ["manual","exhausted"];
+  if(/^(AUTH_FAILED|HTTP_40[13]|SHEET_NOT_FOUND|UNKNOWN_ACTION|USE_APPEND_FX)$/.test(i.failureCode||"")||/權限|授權|密碼|找不到.*(?:工作表|分頁)/.test(i.lastError||""))return ["manual","access"];
+  if(/^BAD_(?!RESPONSE)/.test(i.failureCode||"")||/必填|欄位|資料格式/.test(i.lastError||""))return ["manual","invalid"];
+  return ["manual","other"];
+}
+function ledgerResumeWaiting(forceTime=false){
 
-      if (!navigator.onLine) {
-        updatePending(next.id, { status: "offline", lastError: "目前離線" });
-        showSyncingIndicator(false);
-        break;
-      }
-
-      showSyncingIndicator(true, "送出中...");
-      const result = await sendOne(next);
-
-      if (result.ok && next.data.currency && result.fxVerified) {
-        updatePending(next.id,{status:next.data.quote.date===next.data.date?"verified":"provisional-fx",rowNumber:result.rowNumber,autoFx:result.autoFx,lastError:null});
-      } else if (result.ok && !next.data.currency) {
-        // 成功(可能是新增、也可能是 Apps Script 偵測到重複)
-        if (result.duplicate) {
-          updatePending(next.id, {
-            status: "duplicate",
-            rowNumber: result.rowNumber,
-            lastError: null
-          });
-        } else {
-          updatePending(next.id, {
-            status: "sent",
-            rowNumber: result.rowNumber,
-            lastError: null
-          });
-          // 5 秒後背景比對一次
-          scheduleVerify(next.id, 5000);
-        }
-      } else {
-        if (next.data.currency && /^(?:BAD_|FX_MISMATCH|UNKNOWN_ACTION|AUTH_FAILED|USE_APPEND_FX|SHEET_NOT_FOUND)/.test(result.code||"")) { updatePending(next.id,{status:"blocked-fx",lastError:result.error}); continue; }
-        const attempts = (next.attempts || 0) + 1;
-        if (attempts >= MAX_RETRIES) {
-          updatePending(next.id, {
-            status: "failed",
-            attempts: attempts,
-            lastError: result.error
-          });
-          showSyncingIndicator(false);
-          continue;
-        } else {
-          showSyncingIndicator(true, `重試 ${attempts}/${MAX_RETRIES}...`);
-          updatePending(next.id, { attempts: attempts, lastError: result.error });
-          await sleep(RETRY_DELAY);
-        }
-      }
+  if(!auth?.endpoint||!navigator.onLine)return false;
+  let any=false;
+  const now=Date.now();
+  for(const item of loadPending()){
+    if(item.status==="duplicate"&&!(Array.isArray(item.duplicateRows)&&item.duplicateRows.length>1)){
+      updatePending(item.id,{status:"sent",ackExisting:true,verifyAttempts:0});continue;
     }
-  } finally {
-    processingQueue = false;
-    showSyncingIndicator(false);
-    updatePendingBadge();
+    if((item.status==="offline"||item.status==="sending")&&ledgerIsFx(item)&&!item.data.quote){
+      updatePending(item.id,{status:"pending-fx",lastError:"待匯率，尚未送出"});continue;
+    }
+    if(!ledgerQueueCanResume(item,forceTime?Infinity:now))continue;
+    updatePending(item.id,{status:"sending",attempts:0,retryWindows:Number(item.retryWindows||0)+1,needsVerify:true,lastError:null,failureCode:null});
+    any=true;
+  }
+  return any;
+}
+let ledgerRetryTimer=0;
+function ledgerScheduleWaiting(){
+  if(ledgerRetryTimer)clearTimeout(ledgerRetryTimer);ledgerRetryTimer=0;
+  if(!auth?.endpoint||!navigator.onLine)return;
+  const now=Date.now();
+  const next=loadPending().filter(x=>x.status==="retry-wait"&&ledgerQueueCanResume(x,Infinity)).reduce((t,x)=>Math.min(t,Number(x.retryAfter||0)),Infinity);
+  if(Number.isFinite(next))ledgerRetryTimer=setTimeout(()=>{ledgerRetryTimer=0;ledgerResumeWaiting();processQueue();},Math.max(200,next-now));
+}
+let processingQueue = false;
+async function processQueue(){
+  if(processingQueue||!auth?.endpoint)return;
+  processingQueue=true;
+  try{
+    while(true){
+      const next=loadPending().find(x=>x.status==="sending");
+      if(!next)break;
+      if(ledgerIsFx(next)&&!next.data.quote){updatePending(next.id,{status:"pending-fx",lastError:"待匯率，尚未送出"});continue;}
+      if(!ledgerSendable(next)){updatePending(next.id,{status:"failed",failureCode:"BAD_LOCAL",lastError:"本機紀錄格式不完整，未送出"});continue;}
+      if(!navigator.onLine){updatePending(next.id,{status:"offline",lastError:"目前離線",failureCode:"NET"});break;}
+      showSyncingIndicator(true,"送出中…");
+
+      const firstSend=next.needsVerify===false&&!(next.attempts>0);
+      if(!firstSend){
+        const scan=await ledgerPreflightK(next.id);
+        if(scan.kind==="present"){
+          const multiple=!!scan.info.duplicateRows;
+          const estimated=ledgerIsFx(next)&&next.data.quote.date!==next.data.date;
+          updatePending(next.id,{status:multiple?"duplicate":estimated?"provisional-fx":"exists",rowNumber:scan.info.rowNumber,duplicateRows:scan.info.duplicateRows,autoFx:estimated||next.autoFx,lastError:null,failureCode:null});
+          if(!multiple&&!estimated)cleanupOldRecords();
+          continue;
+        }
+        if(scan.kind!=="missing"){
+          const retryWindows=Number(next.retryWindows||0);
+          const retryable=ledgerTransient({status:"failed",failureCode:scan.code});
+          updatePending(next.id,{status:retryable&&retryWindows<LEDGER_RETRY_WINDOWS?"retry-wait":"failed",failureCode:scan.code,lastError:scan.error,retryAfter:Date.now()+LEDGER_RETRY_PAUSE,needsVerify:true});
+          continue;
+        }
+      }
+      // Persist in-flight marker before fetch. If this page dies before ACK, reopen verifies first.
+      updatePending(next.id,{needsVerify:true});
+      const result=await sendOne(next);
+
+      if(result.ok&&ledgerIsFx(next)&&result.fxVerified){
+        updatePending(next.id,{status:next.data.quote.date===next.data.date?(result.duplicate?"exists":"verified"):"provisional-fx",rowNumber:result.rowNumber,autoFx:result.autoFx,lastError:null,failureCode:null});
+        continue;
+      }
+      if(result.ok&&!ledgerIsFx(next)){
+        updatePending(next.id,{status:"sent",rowNumber:result.rowNumber,ackExisting:result.duplicate===true,verifyAttempts:0,lastError:null,failureCode:null});
+        scheduleVerify(next.id,5000);
+        continue;
+      }
+      const failureCode=result.code||"BAD_RESPONSE",error=result.error||"未確認傳送結果；請核對";
+      const transient=ledgerTransient({status:"failed",failureCode});
+      const attempts=(next.attempts||0)+1;
+      if(transient&&attempts<MAX_RETRIES&&navigator.onLine){
+        updatePending(next.id,{attempts,lastError:error,failureCode});
+        showSyncingIndicator(true,"重試 "+attempts+"/"+MAX_RETRIES+"…");
+        await sleep(RETRY_DELAY);continue;
+      }
+      const retryWindows=Number(next.retryWindows||0);
+      updatePending(next.id,{status:transient&&retryWindows<LEDGER_RETRY_WINDOWS?"retry-wait":"failed",attempts,lastError:error,failureCode,retryAfter:Date.now()+LEDGER_RETRY_PAUSE});
+    }
+  }finally{
+    processingQueue=false;showSyncingIndicator(false);updatePendingBadge();ledgerScheduleWaiting();
+    if(document.getElementById("pendingModal")?.classList.contains("show"))renderPendingList();
   }
 }
 
-async function sendOne(item) {
-  try {
-    const res = await fetch(auth.endpoint, {
-      method: "POST",
-      body: JSON.stringify({
-        password: auth.password,
-        action: item.data.currency ? "appendFx" : "append",
-        clientId: item.id,
-        data: item.data
-      }),
-      headers: { "Content-Type": "text/plain;charset=utf-8" }
-    });
-    const result = await res.json();
-    if (result.ok) {
-      return {
-        ok: true,
-        rowNumber: result.rowNumber,
-        duplicate: !!result.duplicate,
-        fxVerified: result.fxVerified === true,autoFx:result.autoFx===true
-      };
-    } else {
-      return { ok: false, code: result.error, error: result.message || result.error || "未知錯誤" };
+async function ledgerPreflightK(id){
+  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),LEDGER_FETCH_MS);
+  const fail=(code,error)=>({kind:"uncertain",code,error});
+  try{
+    let res;try{res=await fetch(auth.endpoint,{method:"POST",body:JSON.stringify({password:auth.password,action:"verify",ids:[id]}),headers:{"Content-Type":"text/plain;charset=utf-8"},signal:ctl.signal});}
+    catch(_){return fail(ctl.signal.aborted?"TIMEOUT":"NET","目前無法比對原流水號，未重送");}
+    if(!res.ok)return fail("HTTP_"+res.status,"無法比對原流水號（HTTP "+res.status+"），未重送");
+    let result;try{result=await res.json();}catch(_){return fail(ctl.signal.aborted?"TIMEOUT":"BAD_RESPONSE","查詢回應未確認，未重送");}
+    if(result?.ok!==true)return fail(typeof result?.error==="string"?result.error:"BAD_RESPONSE","無法確認原流水號，未重送");
+    if(!result.found||Array.isArray(result.found)||Object.getPrototypeOf(result.found)!==Object.prototype||Object.keys(result.found).some(k=>k!==id))return fail("BAD_RESPONSE","查詢回應格式不符，未重送");
+    if(!Object.prototype.hasOwnProperty.call(result.found,id))return {kind:"missing"};
+    const info=ledgerVerifiedRows(result,id);
+    return info?{kind:"present",info}:fail("BAD_RESPONSE","既有列資訊不完整，未重送");
+  }finally{clearTimeout(timer);}
+}
+async function sendOne(item){
+
+  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),LEDGER_FETCH_MS);
+  try{
+    let res;
+    try{
+      res=await fetch(auth.endpoint,{method:"POST",body:JSON.stringify({password:auth.password,action:ledgerIsFx(item)?"appendFx":"append",clientId:item.id,data:item.data}),headers:{"Content-Type":"text/plain;charset=utf-8"},signal:ctl.signal});
+    }catch(e){
+      return ctl.signal.aborted?{ok:false,code:"TIMEOUT",error:"連線逾時"}:{ok:false,code:"NET",error:"網路錯誤: "+String(e?.message||"Failed to fetch")};
     }
-  } catch (err) {
-    return { ok: false, error: "網路錯誤: " + err.message };
-  }
+    if(!res.ok)return {ok:false,code:"HTTP_"+res.status,error:"HTTP "+res.status+"；"+([401,403].includes(res.status)?"請確認端點或授權":"未確認送達")};
+    let result;
+    try{result=await res.json();}catch(e){return ctl.signal.aborted?{ok:false,code:"TIMEOUT",error:"連線逾時"}:{ok:false,code:"BAD_RESPONSE",error:"伺服器回應無法辨識；需核對"};}
+    if(result?.ok===true&&Number.isInteger(result.rowNumber)&&result.rowNumber>=20)return {ok:true,rowNumber:result.rowNumber,duplicate:result.duplicate===true,fxVerified:result.fxVerified===true,autoFx:result.autoFx===true};
+    return {ok:false,code:typeof result?.error==="string"?result.error:"BAD_RESPONSE",error:typeof result?.message==="string"?result.message:"伺服器回應無法確認；需核對"};
+  }finally{clearTimeout(timer);}
 }
 
 function sleep(ms) {
@@ -2843,12 +2909,19 @@ function scheduleVerify(id, delayMs) {
   }, delayMs);
 }
 
+function ledgerVerifiedRows(result,id){
+  if(result?.ok!==true||!result.found||typeof result.found!=="object"||!Object.prototype.hasOwnProperty.call(result.found,id))return null;
+  const info=result.found[id],valid=n=>Number.isInteger(n)&&n>=20;
+  if(!info||!valid(info.rowNumber))return null;
+  if(info.duplicateRows===null)return info;
+  const rows=info.duplicateRows;
+  return Array.isArray(rows)&&rows.length>1&&rows.every(valid)&&new Set(rows).size===rows.length&&rows.includes(info.rowNumber)?info:null;
+}
 async function verifyOne(id) {
   const item = getPending(id);
-  if (!item || item.status !== "sent") return;
+  if (!item || item.status !== "sent" || !auth?.endpoint) return;
   if (!navigator.onLine) {
-    // 等網路回來再試
-    scheduleVerify(id, 10000);
+    // 等網路回來再比對，不排離線循環。
     return;
   }
   const attempts = (item.verifyAttempts || 0) + 1;
@@ -2865,8 +2938,8 @@ async function verifyOne(id) {
       headers: { "Content-Type": "text/plain;charset=utf-8" }
     });
     const result = await res.json();
-    if (result.ok && result.found && result.found[id]) {
-      const info = result.found[id];
+    const info=res.ok?ledgerVerifiedRows(result,id):null;
+    if(info){
       if (info.duplicateRows && info.duplicateRows.length > 1) {
         updatePending(id, {
           status: "duplicate",
@@ -2875,11 +2948,11 @@ async function verifyOne(id) {
         });
       } else {
         updatePending(id, {
-          status: "verified",
+          status: item.ackExisting ? "exists" : "verified",
           rowNumber: info.rowNumber
         });
       }
-      updatePendingBadge();
+      cleanupOldRecords();updatePendingBadge();
     } else {
       // 還沒比對到,可能 Google 還沒寫完 → 再試
       if (attempts < VERIFY_MAX_ATTEMPTS) {
@@ -2897,6 +2970,7 @@ async function verifyOne(id) {
  * 批次比對所有「sent」狀態的紀錄 — 打開歷史頁時呼叫
  */
 async function verifyAllSent() {
+  if(!auth?.endpoint)return;
   const arr = loadPending();
   const toVerify = arr.filter(x => x.status === "sent");
   if (toVerify.length === 0) return;
@@ -2913,9 +2987,9 @@ async function verifyAllSent() {
       headers: { "Content-Type": "text/plain;charset=utf-8" }
     });
     const result = await res.json();
-    if (result.ok && result.found) {
-      for (const item of toVerify) {
-        const info = result.found[item.id];
+    if(res.ok&&result?.ok===true){
+      for(const item of toVerify){
+        const info=ledgerVerifiedRows(result,item.id);
         if (info) {
           if (info.duplicateRows && info.duplicateRows.length > 1) {
             updatePending(item.id, {
@@ -2925,13 +2999,13 @@ async function verifyAllSent() {
             });
           } else {
             updatePending(item.id, {
-              status: "verified",
+              status: item.ackExisting ? "exists" : "verified",
               rowNumber: info.rowNumber
             });
           }
         }
       }
-      updatePendingBadge();
+      cleanupOldRecords();updatePendingBadge();
       // 若歷史頁正開著就重新渲染
       if (document.getElementById("pendingModal").classList.contains("show")) {
         renderPendingList();
@@ -2947,7 +3021,7 @@ async function verifyAllSent() {
    ============================ */
 const CLEANUP_DAYS = 7;
 const CLEANUP_MS = CLEANUP_DAYS * 24 * 60 * 60 * 1000;
-const PROBLEM_STATUSES = ["failed", "duplicate", "offline","pending-fx","provisional-fx","blocked-fx","sending","sent"];
+const PROBLEM_STATUSES = ["failed", "duplicate", "offline","retry-wait","pending-fx","provisional-fx","blocked-fx","sending","sent"];
 
 function cleanupOldRecords() {
   const arr = loadPending();
@@ -2984,25 +3058,14 @@ function setupOfflineDetection() {
   function updateOnline() {
     if (navigator.onLine) {
       bar.classList.remove("show");
-      // 上線後把所有 offline 狀態的改回 sending,啟動佇列
-      const arr = loadPending();
-      let changed = false;
-      for (const item of arr) {
-        if (item.status === "offline") {
-          item.status = "sending";
-          item.attempts = 0;
-          changed = true;
-        }
-      }
-      if (changed) {
-        savePending(arr);
-        processQueue();
-      }
+      ledgerResumeWaiting();
+      processQueue();
       // 順便比對 sent 狀態的
       verifyAllSent();
       ledgerWake();
     } else {
       bar.classList.add("show");
+      ledgerScheduleWaiting();
     }
   }
 
@@ -3014,10 +3077,10 @@ function setupOfflineDetection() {
 /* ============================
    歷史紀錄頁
    ============================ */
-let historyFilter = "all"; // all | problems | sending | sent | verified | duplicate | failed | offline
+let historyFilter = "auto", historySubFilter="all";
 
 function openPendingModal() {
-  historyFilter = "all";
+  historyFilter = "auto";historySubFilter="all";
   // 重置篩選按鈕的 active 狀態
   document.querySelectorAll("#statusFilter button").forEach(b => {
     b.classList.toggle("active", b.dataset.filter === "all");
@@ -3033,7 +3096,8 @@ function closePendingModal() {
 }
 
 function setHistoryFilter(f) {
-  historyFilter = f;
+  if(!Object.prototype.hasOwnProperty.call(LEDGER_HISTORY_TAB,f))return;
+  historyFilter = f;historySubFilter="all";
   document.querySelectorAll("#statusFilter button").forEach(b => {
     b.classList.toggle("active", b.dataset.filter === f);
   });
@@ -3044,45 +3108,39 @@ function statusLabel(s) {
   return {
     sending: { text: "送出中", icon: "⏳", className: "sending" },
     "pending-fx": {text:"待匯率，尚未入帳",icon:"⏳",className:"offline"},
-    "provisional-fx": {text:"以最近匯率暫估入帳",icon:"⚠",className:"offline"},
+    "provisional-fx": {text:"已暫估入帳，等當日匯率補正",icon:"⚠",className:"offline"},
     "blocked-fx": {text:"待人工核對，未覆寫",icon:"⚠",className:"offline"},
     offline: { text: "離線", icon: "📵", className: "offline" },
-    sent: { text: "已傳送", icon: "✈", className: "sent" },
+    sent: { text: "已傳送・待比對", icon: "✈", className: "sent" },
+    exists: {text:"已比對・原筆已存在",icon:"✓",className:"verified"},
+    "retry-wait": {text:"待自動重送",icon:"↻",className:"offline"},
     verified: { text: "已比對 ✓", icon: "✓", className: "verified" },
-    duplicate: { text: "重複!", icon: "⚠", className: "duplicate" },
+    duplicate: { text: "多列重複（不重送）", icon: "⚠", className: "duplicate" },
     failed: { text: "失敗", icon: "✗", className: "failed" }
   }[s] || { text: s, icon: "?", className: "" };
 }
 
 function renderPendingList() {
-  // 先做清理
-  cleanupOldRecords();
 
   const list = document.getElementById("pendingList");
   let arr = loadPending();
 
-  // 計算每種狀態的數量(用於篩選按鈕的徽章)
-  const counts = {
-    all: arr.length,
-    problems: 0,
-    sending: 0, sent: 0, verified: 0,
-    duplicate: 0, failed: 0, offline: 0
-  };
-  for (const x of arr) {
-    counts[x.status] = (counts[x.status] || 0) + 1;
-    if (["failed","duplicate","offline","pending-fx","provisional-fx","blocked-fx"].includes(x.status)) counts.problems++;
-  }
-  for (const k of Object.keys(counts)) {
-    const el = document.getElementById("count-" + k);
-    if (el) el.textContent = counts[k];
-  }
 
-  // 套用篩選
-  if (historyFilter === "problems") {
-    arr = arr.filter(x => ["failed","duplicate","offline","pending-fx","provisional-fx","blocked-fx"].includes(x.status));
-  } else if (historyFilter !== "all") {
-    arr = arr.filter(x => x.status === historyFilter);
+
+  const top={auto:0,manual:0,done:0}, sub={all:0};
+  for(const x of arr){const [t,k]=ledgerHistoryBucket(x);top[t]++;if(t===historyFilter){sub.all++;sub[k]=(sub[k]||0)+1;}}
+  for(const [k,v] of Object.entries(top)){const e=document.getElementById("count-"+k);if(e)e.textContent=v;}
+  document.querySelectorAll("#statusFilter button").forEach(b=>{const active=b.dataset.filter===historyFilter;b.classList.toggle("active",active);b.setAttribute("aria-pressed",String(active));});
+  const bar=document.getElementById("statusSubFilter");
+  if(bar){
+    bar.replaceChildren();
+    for(const [k,label] of Object.entries(LEDGER_HISTORY_TAB[historyFilter])){
+      const b=document.createElement("button");b.type="button";b.dataset.subfilter=k;b.textContent=label+" "+(sub[k]||0);
+      b.classList.toggle("active",historySubFilter===k);b.setAttribute("aria-pressed",String(historySubFilter===k));
+      b.addEventListener("click",()=>{historySubFilter=k;renderPendingList();});bar.appendChild(b);
+    }
   }
+  arr=arr.filter(x=>{const [t,k]=ledgerHistoryBucket(x);return t===historyFilter&&(historySubFilter==="all"||historySubFilter===k);});
 
   // 排序:新到舊
   arr.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -3096,40 +3154,28 @@ function renderPendingList() {
   }
 
   // 「重試有問題的」按鈕只有當有問題的紀錄存在才顯示
-  const hasProblems = arr.some(x => ["failed", "offline"].includes(x.status));
+  const hasProblems = arr.some(x => ledgerHistoryGroup(x)==="retry"&&x.status!=="sending");
   document.getElementById("retryAllBtn").style.display = hasProblems ? "" : "none";
 
   for (const item of arr) {
     const el = document.createElement("div");
-    const sl = statusLabel(item.status);
+    const group=ledgerHistoryGroup(item);
+    const sl=statusLabel(item.status==="duplicate"&&group==="check"?"sent":group==="manual"?"failed":group==="retry"&&item.status!=="sending"?"retry-wait":item.status);
     el.className = "pending-item status-" + item.status;
     const t = new Date(item.createdAt);
     const timeStr = `${t.getMonth()+1}/${t.getDate()} ${String(t.getHours()).padStart(2,"0")}:${String(t.getMinutes()).padStart(2,"0")}`;
 
     // 操作按鈕(根據狀態)
     let actionsHtml = "";
-    if (item.data.currency && ["failed","offline"].includes(item.status)) {
-      if (/^(?:JP|US)_p_[A-Za-z0-9_]{8,50}$/.test(item.id)) actionsHtml = '<div class="actions"><button class="retry" data-ledger-retry="'+item.id+'">以原流水號重試</button></div>';
-    } else if (item.status === "failed" || item.status === "offline") {
-      actionsHtml = `
-        <div class="actions">
-          <button class="retry" onclick="retryOne('${item.id}')">重新送出</button>
-          <button class="edit" onclick="editAndRetry('${item.id}')">編輯後重送</button>
-          <button class="discard" onclick="discardOne('${item.id}')">捨棄</button>
-        </div>
-      `;
-    } else if (item.status === "duplicate") {
-      actionsHtml = `
-        <div class="actions">
-          <button class="discard" onclick="discardOne('${item.id}')">不再顯示</button>
-        </div>
-      `;
-    } else if (item.status === "sent") {
-      actionsHtml = `
-        <div class="actions">
-          <button class="discard" onclick="verifyOne('${item.id}')">手動比對</button>
-        </div>
-      `;
+
+    if(group==="retry"&&item.status!=="sending") {
+      actionsHtml='<div class="actions"><button class="retry" data-ledger-retry>以原流水號重試</button></div>';
+    }else if(group==="manual"){
+      actionsHtml='<div class="actions"><button class="discard" data-ledger-discard>不再顯示</button></div>';
+    }else if(group==="duplicates"){
+      actionsHtml='<div class="actions"><button class="discard" data-ledger-discard>不再顯示</button></div>';
+    }else if(group==="check"){
+      actionsHtml='<div class="actions"><button class="discard" data-ledger-check>手動比對</button></div>';
     }
 
     // 重複紀錄的列號顯示
@@ -3146,48 +3192,35 @@ function renderPendingList() {
         <span class="status-tag ${sl.className}">${sl.icon} ${sl.text}</span>
       </div>
       <div class="data">
-        ${item.data.date ? `<div class="row"><span class="k">補登日期</span><span class="v">${escapeHtml(item.data.date)}</span></div>` : ""}
-        <div class="row"><span class="k">金額</span><span class="v">${escapeHtml(item.data.currency ? item.data.currency+" "+item.data.amount : "$"+item.data.amount)}</span></div>
-        <div class="row"><span class="k">帳目</span><span class="v">${escapeHtml(item.data.account)}</span></div>
-        <div class="row"><span class="k">類別</span><span class="v">${escapeHtml(item.data.category)}</span></div>
-        <div class="row"><span class="k">支付</span><span class="v">${escapeHtml(item.data.payment)}${item.data.card ? " / " + escapeHtml(item.data.card) : ""}</span></div>
-        ${item.data.note ? `<div class="row"><span class="k">備註</span><span class="v">${escapeHtml(item.data.note)}</span></div>` : ""}
-        ${item.data.currency ? ledgerHistoryFx(item) : ""}
+        ${item.data?.date ? `<div class="row"><span class="k">補登日期</span><span class="v">${escapeHtml(item.data?.date)}</span></div>` : ""}
+        <div class="row"><span class="k">金額</span><span class="v">${escapeHtml(item.data?.currency ? item.data.currency+" "+item.data.amount : "$"+item.data.amount)}</span></div>
+        <div class="row"><span class="k">帳目</span><span class="v">${escapeHtml(item.data?.account)}</span></div>
+        <div class="row"><span class="k">類別</span><span class="v">${escapeHtml(item.data?.category)}</span></div>
+        <div class="row"><span class="k">支付</span><span class="v">${escapeHtml(item.data?.payment)}${item.data?.card ? " / " + escapeHtml(item.data?.card) : ""}</span></div>
+        ${item.data?.note ? `<div class="row"><span class="k">備註</span><span class="v">${escapeHtml(item.data?.note)}</span></div>` : ""}
+        ${item.data?.currency ? ledgerHistoryFx(item) : ""}
         ${dupInfo}
-        ${item.lastError && item.status === "failed" ? `<div class="row"><span class="k" style="color:var(--danger);">錯誤</span><span class="v" style="color:var(--danger);">${escapeHtml(item.lastError)}</span></div>` : ""}
+        ${item.lastError && ["retry","manual"].includes(group) ? `<div class="row"><span class="k" style="color:var(--danger);">錯誤</span><span class="v" style="color:var(--danger);">${escapeHtml(item.lastError)}</span></div>` : ""}
       </div>
       ${actionsHtml}
     `;
     const ledgerRetry=el.querySelector("[data-ledger-retry]");
     if(ledgerRetry) ledgerRetry.addEventListener("click",()=>retryOne(item.id));
+    el.querySelector("[data-ledger-discard]")?.addEventListener("click",()=>discardOne(item.id));
+    el.querySelector("[data-ledger-check]")?.addEventListener("click",()=>{if(item.status==="duplicate"){updatePending(item.id,{status:"sent",ackExisting:true,verifyAttempts:0});}verifyOne(item.id);});
     list.appendChild(el);
   }
 }
 
-function retryOne(id) {
-  const item = getPending(id);
-  if (!item) return;
-  if (item.data.currency && !item.data.quote) { ledgerWake(); return; }
-  updatePending(id, { status: "sending", attempts: 0, lastError: null });
-  renderPendingList();
-  updatePendingBadge();
-  processQueue();
-}
 
-function retryAll() {
-  const arr = loadPending();
-  let any = false;
-  for (const item of arr) {
-    if (item.status === "failed" || item.status === "offline") {
-      updatePending(item.id, { status: "sending", attempts: 0, lastError: null });
-      any = true;
-    }
-  }
-  if (any) {
-    renderPendingList();
-    processQueue();
-    showToast("已重新送出有問題的資料", "success");
-  }
+function retryOne(id){
+  const item=getPending(id);
+  if(!item||!auth?.endpoint||!navigator.onLine||!ledgerQueueCanResume(item,Infinity))return;
+  updatePending(id,{status:"sending",attempts:0,retryWindows:Number(item.retryWindows||0)+1,needsVerify:true,lastError:null,failureCode:null});
+  renderPendingList();processQueue();
+}
+function retryAll(){
+  if(ledgerResumeWaiting(true)){renderPendingList();processQueue();showToast("以原流水號重送排隊項目","success");}
 }
 
 function editAndRetry(id) {
@@ -4142,9 +4175,6 @@ async function ledgerWake(force,retry=false){
     } else if(item.status==="provisional-fx"&&item.autoFx){
       const q=ledgerFindQuote(item.data.currency,item.data.date);
       if(q&&q.date===item.data.date) finalize.push([item,q]);
-    } else if(item.status==="failed"&&item.data.quote&&(!item.lastResume||now-item.lastResume>3600000)){
-      updatePending(item.id,{status:"sending",attempts:0,lastError:null,lastResume:now});
-      queued=true;
     }
   }
   if(queued) {updatePendingBadge();processQueue();}
