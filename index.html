@@ -8,6 +8,16 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
+  #pathoryDialog { width: min(92vw, 600px); max-height: 86vh; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); padding: 16px; }
+  #pathoryDialog::backdrop { background: #27221d88; }
+  #pathoryDialog h2 { margin: 0 0 8px; }
+  .pathory-actions, .pathory-classification { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pathory-actions { margin-top: 12px; }
+  .pathory-classification label { display: grid; gap: 3px; }
+  .pathory-entry { padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  .pathory-entry p { margin: 5px 0; }
+  .pathory-include { display: flex; gap: 6px; align-items: center; margin: 7px 0; }
+  .pathory-control { font: inherit; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); padding: 7px; }
   :root {
     --bg: #f7f5f0;
     --card: #ffffff;
@@ -1681,6 +1691,7 @@
       <button class="btn-cancel" style="text-align:left; padding:14px;" onclick="openImportModal()">
         📥 匯入設定
       </button>
+      <button type="button" class="btn-cancel" id="settingsPathoryImport" style="text-align:left; padding:14px; white-space:nowrap;" onclick="openPathory()">匯入 Pathory 帳目</button>
       <button class="btn-cancel" style="text-align:left; padding:14px;" onclick="confirmReset1()">
         🔄 還原原廠選項
       </button>
@@ -1846,6 +1857,20 @@
 </div>
 
 <div class="toast" id="toast"></div>
+<dialog id="pathoryDialog" aria-labelledby="pathoryTitle">
+  <h2 id="pathoryTitle">匯入 Pathory 帳目</h2>
+  <label for="pathoryFile">選擇從 Pathory 匯出的 JSON（手機 App 或網頁版）</label>
+  <input id="pathoryFile" type="file" accept=".json,application/json" onchange="loadPathoryFile(event)">
+  <p class="hint">之前已手動入帳的交易請取消勾選。金額相同也會各自處理，舊帳會原樣保留。</p>
+  <p id="pathorySummary" aria-live="polite"></p>
+  <div id="pathoryPreview"></div>
+  <div class="pathory-actions">
+    <button type="button" class="pathory-control" id="pathoryConfirm" onclick="confirmPathory()" disabled>確認匯入</button>
+    <button type="button" class="pathory-control" onclick="document.getElementById('pathoryDialog').close()">關閉</button>
+  </div>
+</dialog>
+
+
 
 <script>
 /* ============================
@@ -2729,6 +2754,7 @@ function finalSubmit() {
 const LEDGER_RETRY_WINDOWS=3, LEDGER_RETRY_PAUSE=60000, LEDGER_FETCH_MS=8000;
 function ledgerIsFx(item){return !!item?.data?.currency&&item.data.currency!=="TWD";}
 function ledgerSendable(item){
+  if(item?.pathory)return pathoryQueueSendable(item);
   const d=item?.data,id=item?.id;
   if(!d||typeof id!=="string"||typeof d.amount!=="string"||!d.amount.trim()||!Number.isFinite(Number(d.amount))||
      typeof d.account!=="string"||!d.account.trim()||typeof d.category!=="string"||!d.category.trim()||typeof d.payment!=="string"||!d.payment.trim())return false;
@@ -2805,6 +2831,7 @@ async function processQueue(){
     while(true){
       const next=loadPending().find(x=>x.status==="sending");
       if(!next)break;
+      if(next.pathory){await processPathoryQueueItem(next);continue;}
       if(ledgerIsFx(next)&&!next.data.quote){updatePending(next.id,{status:"pending-fx",lastError:"待匯率，尚未送出"});continue;}
       if(!ledgerSendable(next)){updatePending(next.id,{status:"failed",failureCode:"BAD_LOCAL",lastError:"本機紀錄格式不完整，未送出"});continue;}
       if(!navigator.onLine){updatePending(next.id,{status:"offline",lastError:"目前離線",failureCode:"NET"});break;}
@@ -2873,18 +2900,27 @@ async function ledgerPreflightK(id){
   }finally{clearTimeout(timer);}
 }
 async function sendOne(item){
-
+  const target=item.pathoryProof?item.pathoryTarget:auth;
+  if(item.pathoryProof && (!pathoryTargetIsCurrent(target) || !/^[0-9a-f]{64}$/.test(item.pathoryBinding))){
+    return {ok:false,code:"PATHORY_PROBE_STALE",error:"送出前 R6 設定已變更，尚未送出"};
+  }
   const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),LEDGER_FETCH_MS);
   try{
     let res;
     try{
-      res=await fetch(auth.endpoint,{method:"POST",body:JSON.stringify({password:auth.password,action:ledgerIsFx(item)?"appendFx":"append",clientId:item.id,data:item.data}),headers:{"Content-Type":"text/plain;charset=utf-8"},signal:ctl.signal});
+      res=await fetch(target.endpoint,{method:"POST",body:JSON.stringify({password:target.password,action:ledgerIsFx(item)?"appendFx":"append",clientId:item.id,data:item.data,...(item.pathoryProof?{pathorySource:item.pathoryProof,pathoryBinding:item.pathoryBinding}:{})}),headers:{"Content-Type":"text/plain;charset=utf-8"},signal:ctl.signal});
     }catch(e){
       return ctl.signal.aborted?{ok:false,code:"TIMEOUT",error:"連線逾時"}:{ok:false,code:"NET",error:"網路錯誤: "+String(e?.message||"Failed to fetch")};
     }
     if(!res.ok)return {ok:false,code:"HTTP_"+res.status,error:"HTTP "+res.status+"；"+([401,403].includes(res.status)?"請確認端點或授權":"未確認送達")};
     let result;
     try{result=await res.json();}catch(e){return ctl.signal.aborted?{ok:false,code:"TIMEOUT",error:"連線逾時"}:{ok:false,code:"BAD_RESPONSE",error:"伺服器回應無法辨識；需核對"};}
+    if(item.pathoryProof && result?.ok===true){
+      if(result.pathoryVerified!==true||!Number.isInteger(result.rowNumber)||result.rowNumber<20)
+        return {ok:false,code:"PATHORY_UNVERIFIED_RESPONSE",error:"端點未證明來源已驗證，請人工確認"};
+      return {ok:true,rowNumber:result.rowNumber,duplicate:result.duplicate===true,
+        fxState:result.fxState,fxQuote:result.fxQuote};
+    }
     if(result?.ok===true&&Number.isInteger(result.rowNumber)&&result.rowNumber>=20)return {ok:true,rowNumber:result.rowNumber,duplicate:result.duplicate===true,fxVerified:result.fxVerified===true,autoFx:result.autoFx===true};
     return {ok:false,code:typeof result?.error==="string"?result.error:"BAD_RESPONSE",error:typeof result?.message==="string"?result.message:"伺服器回應無法確認；需核對"};
   }finally{clearTimeout(timer);}
@@ -3028,7 +3064,7 @@ function cleanupOldRecords() {
   const now = Date.now();
   const kept = arr.filter(item => {
     const age = now - (item.createdAt || 0);
-    if (age < CLEANUP_MS) return true; // 7 天內全留
+    if (age < CLEANUP_MS || (item.pathory && item.status === "review")) return true; // 7 天內全留
     // 7 天外:有問題的留,正常的清掉
     if (PROBLEM_STATUSES.includes(item.status)) return true;
     return false;
@@ -3193,7 +3229,7 @@ function renderPendingList() {
       </div>
       <div class="data">
         ${item.data?.date ? `<div class="row"><span class="k">補登日期</span><span class="v">${escapeHtml(item.data?.date)}</span></div>` : ""}
-        <div class="row"><span class="k">金額</span><span class="v">${escapeHtml(item.data?.currency ? item.data.currency+" "+item.data.amount : "$"+item.data.amount)}</span></div>
+        <div class="row"><span class="k">金額</span><span class="v">${escapeHtml(item.pathory ? pathoryAmountText(item.data) : item.data?.currency ? item.data.currency+" "+item.data.amount : "$"+item.data.amount)}</span></div>
         <div class="row"><span class="k">帳目</span><span class="v">${escapeHtml(item.data?.account)}</span></div>
         <div class="row"><span class="k">類別</span><span class="v">${escapeHtml(item.data?.category)}</span></div>
         <div class="row"><span class="k">支付</span><span class="v">${escapeHtml(item.data?.payment)}${item.data?.card ? " / " + escapeHtml(item.data?.card) : ""}</span></div>
@@ -4165,8 +4201,19 @@ async function ledgerWake(force,retry=false){
   ledgerPublicRateStatus(cur,day);
   let queued=false;
   const finalize=[];
+
   for(const item of loadPending()){
     if(!item.data||!item.data.currency) continue;
+    if(item.pathory){
+      if(item.status==="pending-fx"&&!item.rowNumber){
+        const quote=ledgerFindQuote(item.data.currency,item.data.date);
+        if(quote?.date===item.data.date){
+          updatePending(item.id,{status:"sending",lastError:null});
+          queued=true;
+        }
+      }
+      continue;
+    }
     if(item.status==="pending-fx"){
       const quote=ledgerFindQuote(item.data.currency,item.data.date);
       if(!quote||quote.date!==item.data.date)continue;
@@ -4179,18 +4226,438 @@ async function ledgerWake(force,retry=false){
   }
   if(queued) {updatePendingBadge();processQueue();}
   for(const [item,q] of finalize.slice(0,8)) await ledgerTryFinalize(item,q);
+
+  refreshPathoryResults();
 }
 
 function ledgerHistoryFx(item){
   const d=item.data;
   const own=escapeHtml(String(item.id));
-  const quote=item.exactQuote||d.quote;
-  const details=quote?escapeHtml(quote.date+"・"+quote.rate+"・"+(quote.source==="manual"?"手動":"Frankfurter 參考")):"未取得匯率";
+  const quote=item.pathory?item.pathoryQuote:item.exactQuote||d.quote;
+  const details=item.pathory&&item.fxState==="awaiting-quote"?"待補消費日正式匯率（尚未入帳）":quote?escapeHtml(quote.date+"・"+quote.rate+"・"+(quote.source==="manual"?"手動":"Frankfurter 參考")):"未取得匯率";
   const checked=ledgerFindQuote(d.currency,d.date);
   const suggest=item.status==="provisional-fx"&&checked&&checked.date===d.date?"；有新匯率 "+escapeHtml(checked.rate)+"，尚待核對補正":"";
   return '<div class="row"><span class="k">原流水號／匯率</span><span class="v">'+own+'；'+details+suggest+'</span></div>';
 }
 document.getElementById("dateInput")?.addEventListener("change",()=>{ledgerSyncRateChoice();ledgerWake(true);});
+const PATHORY_SCHEMA = "pathory-r6-expenses-v1";
+const PATHORY_MAX_BYTES = 256 * 1024;
+const PATHORY_FIELDS = { account: "帳目", category: "類別", payment: "支付方式" };
+const PATHORY_SCALES = { TWD: 2, JPY: 0, USD: 2 };
+let pathoryCurrent = [];
+let pathoryLoadSequence = 0;
+
+function parsePathoryFile(bytes) {
+  if (!bytes.byteLength || bytes.byteLength > PATHORY_MAX_BYTES) throw new Error("檔案須介於 1 位元組與 256 KB");
+  const payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  if (!payload || Object.keys(payload).length !== 2 || payload.schema !== PATHORY_SCHEMA ||
+      !Array.isArray(payload.items) || payload.items.length < 1 || payload.items.length > 100) {
+    throw new Error("請選擇從 Pathory 手機 App 或網頁版匯出的 v1 JSON，每檔限 1～100 筆");
+  }
+  const seen = new Map();
+  return payload.items.map((item, i) => {
+    const row = { line: i + 1 };
+    if (!item || Object.keys(item).length !== 5) return { ...row, problem: "欄位格式不符" };
+    const { sourceId, date, currency, amountMinor, description } = item;
+    const d = typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(date) : null;
+    if (typeof sourceId !== "string" || !/^pathory:(?:[A-Za-z0-9._~-]{1,80}:){2}[A-Za-z0-9._~-]{1,80}$/.test(sourceId) ||
+        !d || !Number.isFinite(d.getTime()) || d.toISOString().slice(0, 10) !== date ||
+        !Object.hasOwn(PATHORY_SCALES, currency) || !Number.isSafeInteger(amountMinor) || amountMinor < 0 ||
+        typeof description !== "string" || description.length > 200 || description !== description.trim() ||
+        /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/u.test(description)) {
+      return { ...row, problem: "日期、幣別、金額、來源或描述格式不符" };
+    }
+    row.id = sourceId;
+    row.source = { date, currency, amountMinor, description };
+    const first = seen.get(sourceId);
+    if (!first) {
+      seen.set(sourceId, row);
+    } else if (JSON.stringify(first.source) !== JSON.stringify(row.source)) {
+      first.inFileConflict = row.inFileConflict = true;
+    } else {
+      row.repeat = first;
+    }
+    return row;
+  });
+}
+
+function openPathory() {
+  const dialog = document.getElementById("pathoryDialog");
+  if (!dialog.open) {
+    dialog.addEventListener("close", () => {
+      document.querySelector("#settingsModal.show #settingsPathoryImport")?.focus();
+    }, { once: true });
+    dialog.showModal();
+  }
+  refreshPathoryResults();
+  void ledgerWake(true);
+}
+
+async function loadPathoryFile(event) {
+  const [file] = event.target.files;
+  if (!file) return;
+  event.target.value = "";
+  const sequence = ++pathoryLoadSequence;
+  pathoryCurrent = [];
+  document.getElementById("pathoryPreview").replaceChildren();
+  document.getElementById("pathoryConfirm").disabled = true;
+  try {
+    if (file.size > PATHORY_MAX_BYTES) throw new Error("檔案超過 256 KB");
+    const rows = parsePathoryFile(await file.arrayBuffer());
+    if (sequence !== pathoryLoadSequence) return;
+    pathoryCurrent = rows;
+    renderPathoryPreview(rows);
+  } catch (error) {
+    if (sequence !== pathoryLoadSequence) return;
+    document.getElementById("pathorySummary").textContent = "無法讀取：" + error.message;
+  }
+}
+
+function pathoryAmountText(source) {
+  const scale = PATHORY_SCALES[source.currency];
+  const digits = String(source.amountMinor).padStart(scale + 1, "0");
+  return source.currency + " " + (scale ? digits.slice(0, -scale) + "." + digits.slice(-scale) : digits);
+}
+
+function renderPathoryPreview(rows) {
+  const wrap = document.getElementById("pathoryPreview");
+  wrap.replaceChildren();
+  document.getElementById("pathorySummary").textContent = rows.length + " 筆。請核對原幣金額並選擇分類後確認。";
+  const queue = new Map(loadPending().map(item => [item.id, item]));
+  for (const row of rows) {
+    const article = document.createElement("article");
+    article.className = "pathory-entry";
+    const heading = document.createElement("strong");
+    heading.textContent = row.source ? row.line + " · " + row.source.date + " · " + pathoryAmountText(row.source) : "第 " + row.line + " 筆";
+    article.append(heading);
+    const description = document.createElement("p");
+    description.textContent = row.source?.description || row.problem || "";
+    article.append(description);
+    row.statusEl = document.createElement("p");
+    row.statusEl.setAttribute("aria-live", "polite");
+    article.append(row.statusEl);
+    const prior = queue.get(row.id);
+    if (prior?.pathory && !samePathory(prior.data, row.source)) row.localConflict = true;
+    if (row.source && !row.repeat && !row.inFileConflict && !row.localConflict) {
+      const choice = document.createElement("label");
+      choice.className = "pathory-include";
+      row.include = document.createElement("input");
+      row.include.type = "checkbox";
+      row.include.checked = true;
+      row.include.setAttribute("aria-label", "第 " + row.line + " 筆要匯入");
+      const choiceText = document.createElement("span");
+      choiceText.textContent = "要匯入（略過／已手動入帳時取消勾選）";
+      choice.append(row.include);
+      choice.append(choiceText);
+      article.append(choice);
+      const controls = document.createElement("div");
+      controls.className = "pathory-classification";
+      row.selects = {};
+      for (const [field, name] of Object.entries(PATHORY_FIELDS)) {
+        const label = document.createElement("label");
+        label.textContent = name;
+        const select = document.createElement("select");
+        select.className = "pathory-control";
+        const options = state[field].options.filter(option => typeof option === "string" && option !== "__other__");
+        for (const value of ["", ...options]) {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = value || "請選擇";
+          select.append(option);
+        }
+        if (options.includes(prior?.data[field])) select.value = prior.data[field];
+        row.selects[field] = select;
+        label.append(select);
+        controls.append(label);
+      }
+      article.append(controls);
+      row.include.addEventListener("change", () => {
+        for (const select of Object.values(row.selects)) select.disabled = !row.include.checked;
+        refreshPathoryResults();
+      });
+    }
+    wrap.append(article);
+  }
+  document.getElementById("pathoryConfirm").disabled = !rows.some(row => row.source);
+  refreshPathoryResults();
+}
+
+function samePathory(left, right) {
+  return !!left && !!right && ["date", "currency", "amountMinor", "description"].every(key => left[key] === right[key]);
+}
+
+function readPathoryReviews() {
+  return JSON.parse(localStorage.getItem(STORAGE_PATHORY_REVIEWS) || "[]");
+}
+
+let pathoryScheduling = false;
+async function confirmPathory() {
+  if (pathoryScheduling) return;
+  if (!pathoryActiveTarget() || !navigator.locks) {
+    document.getElementById("pathorySummary").textContent = "請先確認 R6 端點與設定，尚未送出匯入。";
+    return;
+  }
+  pathoryScheduling = true;
+  try {
+    const rows = pathoryCurrent.slice();
+    const scheduled = await navigator.locks.request(PATHORY_LEGACY_LOCK, () => enqueuePathorySelection(rows));
+    if (scheduled) await processQueue();
+  } finally {
+    pathoryScheduling = false;
+  }
+}
+
+function enqueuePathorySelection(rows) {
+  const candidates = rows.filter(row => row.include?.checked);
+  if (candidates.some(row => Object.values(row.selects).some(select => !select.value))) {
+    document.getElementById("pathorySummary").textContent = "請先選好勾選交易的帳目、類別與支付方式。";
+    return;
+  }
+  let scheduled = false;
+  try {
+    const queue = new Map(loadPending().map(item => [item.id, item]));
+    const reviews = readPathoryReviews();
+    for (const row of rows) {
+      if (!row.source || row.repeat || row.include?.checked === false) continue;
+      const prior = queue.get(row.id);
+      if (row.inFileConflict || (prior?.pathory && !samePathory(prior.data, row.source))) {
+        row.localConflict = true;
+        if (!reviews.some(review => review.id === row.id && samePathory(review.source, row.source))) {
+          reviews.push({ id: row.id, source: row.source });
+        }
+        continue;
+      }
+      if (prior?.status === "review" || prior?.status === "sending") continue;
+      if (prior?.rowNumber && ["pending-fx","provisional-fx"].includes(prior.status)) {
+        queue.set(row.id,{...prior,status:"review",lastError:"舊待補流水已存在，未新增或改寫"});
+        continue;
+      }
+      const classification = Object.fromEntries(Object.entries(row.selects).map(([key, select]) => [key, select.value]));
+      queue.set(row.id, { id: row.id, pathory: true, data: { ...row.source, ...classification },
+        createdAt: prior?.createdAt || Date.now(), pathoryQuote: prior?.pathoryQuote || null, status: "sending", attempts: 0 });
+      scheduled = true;
+    }
+    localStorage.setItem(STORAGE_PATHORY_REVIEWS, JSON.stringify(reviews));
+    savePending([...queue.values()]);
+  } catch {
+    document.getElementById("pathorySummary").textContent = "瀏覽器無法保存待送資料，請保留 JSON 檔案後再試。";
+    return;
+  }
+  const skipped = rows.filter(row => row.include?.checked === false).length;
+  if (skipped) document.getElementById("pathorySummary").textContent = "本次略過 " + skipped + " 筆。";
+  for (const row of rows) {
+    if (!row.include) continue;
+    row.include.disabled = true;
+    for (const select of Object.values(row.selects)) select.disabled = true;
+  }
+  document.getElementById("pathoryConfirm").disabled = true;
+  updatePendingBadge();
+  refreshPathoryResults();
+  return scheduled;
+}
+
+function pathoryResultText(item) {
+  if (!item) return "待確認";
+  if (item.status === "review") return "需人工審核 · " + item.lastError;
+  if (item.status === "offline" || item.status === "retry-wait") return "已保存 · 連線後送出";
+  if (item.status === "sending") return "待送出";
+  if (item.fxState === "awaiting-quote") return "待補消費日正式匯率 · 尚未入帳";
+  if (item.status === "verified" && item.pathoryRecovered) return "已入帳 · 第 " + item.rowNumber + " 列 · 回覆遺失後已比對，未重複送出";
+  if (item.failureCode === "PATHORY_SETUP") return "尚未送出 · " + item.lastError;
+  if (item.status === "failed") return "送出未確認 · " + item.lastError;
+  const state = {pending:"待補匯率",estimated:"暫估・待消費日匯率",settled:"已套用消費日匯率",manual:"保留手填金額"}[item.fxState];
+  return (item.pathoryDuplicate ? "已存在，未重複寫入" : "已入帳") + " · 第 " + item.rowNumber + " 列" +
+    (state ? " · " + state : "") + (item.lastError ? " · " + item.lastError : "");
+}
+
+function refreshPathoryResults() {
+  const dialog = document.getElementById("pathoryDialog");
+  if (!dialog.open) return;
+  const pending = loadPending().filter(item => item.pathory);
+  let reviews = [];
+  try { reviews = readPathoryReviews(); } catch {}
+  if (!pathoryCurrent.length && (pending.length || reviews.length)) {
+    const wrap = document.getElementById("pathoryPreview");
+    wrap.replaceChildren();
+    document.getElementById("pathorySummary").textContent = "最近匯入結果與待審核項目";
+    for (const item of pending) {
+      const line = document.createElement("p");
+      line.textContent = item.data.date + " · " + pathoryAmountText(item.data) + " · " +
+        item.data.description + " · " + pathoryResultText(item);
+      wrap.append(line);
+
+    }
+    for (const review of reviews) {
+      const line = document.createElement("p");
+      line.textContent = review.source.date + " · " + pathoryAmountText(review.source) + " · " +
+        review.source.description + " · 內容更正，需人工審核";
+      wrap.append(line);
+    }
+    return;
+  }
+  const queue = new Map(pending.map(item => [item.id, item]));
+  for (const row of pathoryCurrent) {
+    const root = row.repeat || row;
+    row.statusEl.textContent = row.problem ? "未送出" : root.inFileConflict || root.localConflict
+      ? "需人工審核 · 同一來源資料不同" : root.include?.checked === false
+      ? "本次略過 · 不會送出" : (row.repeat ? "檔內重複 · " : "") + pathoryResultText(queue.get(root.id));
+
+  }
+}
+
+
+const STORAGE_PATHORY_REVIEWS = "ql.r6.pathory.reviews.v1";
+
+
+function pathoryQueueSendable(item) {
+  const data=item?.data;
+  return !!data && /^pathory:(?:[A-Za-z0-9._~-]{1,80}:){2}[A-Za-z0-9._~-]{1,80}$/.test(item.id) &&
+    Object.hasOwn(PATHORY_SCALES,data.currency) && Number.isSafeInteger(data.amountMinor) && data.amountMinor>=0 &&
+    Object.keys(PATHORY_FIELDS).every(field=>typeof data[field]==="string" && data[field].trim());
+}
+
+const PATHORY_LEGACY_LOCK = "ql.r6.pathory.legacy-intake.v1";
+
+const PATHORY_LEGACY_PREFIX = {TWD:"",JPY:"JP_",USD:"US_"};
+
+function pathoryActiveTarget() {
+  const setting=auth?.endpoint, password=auth?.password;
+  if(typeof setting!=="string" || typeof password!=="string" || !password)return null;
+  try{
+    const url=new URL(setting,location.origin);
+    if(url.username||url.password||url.search||url.hash)return null;
+    const appsScript=url.origin==="https://script.google.com" &&
+      /^\/macros\/s\/[A-Za-z0-9_-]+\/(?:exec|dev)$/.test(url.pathname);
+    const loopback=location.hostname==="127.0.0.1"&&url.origin===location.origin&&url.pathname==="/api";
+    return appsScript||loopback?{setting,endpoint:url.href,password}:null;
+  }catch(_){
+    return null;
+  }
+}
+
+function pathoryTargetIsCurrent(target) {
+  return !!target && target.setting===auth?.endpoint && target.password===auth?.password;
+}
+
+async function pathoryLegacyKeyFamily(sourceId) {
+  const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode("r6-pathory-legacy-v1:" + sourceId));
+  const bits = Array.from(new Uint8Array(digest).slice(0,13), byte=>byte.toString(2).padStart(8,"0")).join("");
+  const alphabet = "0123456789abcdefghijklmnopqrstuv";
+  let suffix = "";
+  for (let i=0;i<100;i+=5) suffix += alphabet[parseInt(bits.slice(i,i+5),2)];
+  // The constant numeric component fits the old ID syntax and has no accounting-date meaning.
+  return Object.fromEntries(Object.entries(PATHORY_LEGACY_PREFIX).map(([currency,prefix])=>
+    [currency,prefix + "p_200001010000_" + suffix]));
+}
+
+function pathoryLegacyIdentity(item) {
+  const data=item.data;
+  return {
+    source: {date:data.date,currency:data.currency,amountMinor:data.amountMinor,description:data.description},
+    classification: Object.fromEntries(Object.keys(PATHORY_FIELDS).map(field=>[field,data[field]]))
+  };
+}
+
+function pathoryLegacyWire(id, identity, quote) {
+  const source=identity.source;
+  const digits=String(source.amountMinor);
+  const fixed=digits.padStart(3,"0");
+  const amount=source.currency==="JPY"?digits:fixed.slice(0,-2)+"."+fixed.slice(-2);
+  const data={...identity.classification,date:source.date,amount,note:source.description};
+  if(source.currency!=="TWD") Object.assign(data,{currency:source.currency,originalAmount:amount,quote});
+  return {id,data};
+}
+
+async function pathoryServerReadiness(target) {
+  const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),LEDGER_FETCH_MS);
+  const blocked=(message)=>({ok:false,message});
+  try {
+    const response=await fetch(target.endpoint,{method:"POST",signal:ctl.signal,
+      headers:{"Content-Type":"text/plain;charset=utf-8"},
+      body:JSON.stringify({password:target.password,action:"ping",pathoryProbe:true})});
+    if(!response.ok)return blocked("端點未回應可驗證的設定，尚未送出");
+    const result=await response.json();
+    if(result?.ok===true&&result.pathoryAtomic==="r6-source-lock-v1"&&
+        typeof result.pathoryBinding==="string"&&/^[0-9a-f]{64}$/.test(result.pathoryBinding)){
+      return {ok:true,binding:result.pathoryBinding};
+    }
+    return blocked(result?.pathorySetup?.message || "端點未確認有 Pathory 來源鎖及帳本簽章，尚未送出");
+  }catch(_){
+    return blocked("端點或設定無法驗證，尚未送出");
+  }finally{
+    clearTimeout(timer);
+  }
+}
+
+function pathoryLegacyReview(item,message) {
+  updatePending(item.id,{status:"review",failureCode:"PATHORY_REVIEW",lastError:message});
+}
+
+async function submitPathoryLegacyExclusive(item) {
+  const target=pathoryActiveTarget();
+  if(!target){
+    pathoryLegacyReview(item,"R6 端點或設定未確認，尚未送出");
+    return;
+  }
+  const latest=getPending(item.id);
+  if(!latest?.pathory || latest.status!=="sending")return;
+  item=latest;
+  const data=item.data;
+  const quote=data.currency==="TWD"?null:(item.pathoryQuote||ledgerFindQuote(data.currency,data.date));
+  if(data.currency!=="TWD"&&quote?.date!==data.date){
+    updatePending(item.id,{status:"pending-fx",rowNumber:null,fxState:"awaiting-quote",lastError:null,failureCode:null});
+    void ledgerWake(true);
+    return;
+  }
+  // An old endpoint might silently ignore pathorySource and append anyway. Probe before sending any write.
+  const ready=await pathoryServerReadiness(target);
+  if(!ready.ok || !pathoryTargetIsCurrent(target)){
+    updatePending(item.id,{status:"failed",failureCode:"PATHORY_SETUP",
+      lastError:ready.ok?"送出前 R6 設定已變更，尚未送出":ready.message});
+    return;
+  }
+  const identity=pathoryLegacyIdentity(item);
+  const keys=await pathoryLegacyKeyFamily(item.id);
+  const wire=pathoryLegacyWire(keys[data.currency],identity,quote);
+  if(!ledgerSendable(wire)){
+    pathoryLegacyReview(item,"資料超出原 R6 送出格式，未入帳");
+    return;
+  }
+
+  updatePending(item.id,{pathoryQuote:quote});
+  const result=await sendOne({...wire,pathoryProof:{sourceId:item.id,...identity.source},pathoryTarget:target,pathoryBinding:ready.binding});
+  if(result.ok){
+    updatePending(item.id,{status:"verified",rowNumber:result.rowNumber,fxState:result.fxState,
+      pathoryQuote:result.fxQuote||quote,pathoryDuplicate:result.duplicate,
+      pathoryRecovered:result.duplicate&&Number(item.attempts||0)>0,lastError:null,failureCode:null});
+    queryCache=null;
+    return;
+  }
+  if(["PATHORY_DISABLED","PATHORY_BINDING_REQUIRED","PATHORY_LAYOUT","PATHORY_BINDING_MISMATCH",
+      "PATHORY_LEDGER_UNAVAILABLE","PATHORY_PROBE_STALE"].includes(result.code)){
+    updatePending(item.id,{status:"failed",failureCode:"PATHORY_SETUP",lastError:result.error});
+    return;
+  }
+  if(result.code==="PATHORY_RETRY"||ledgerTransient({status:"failed",failureCode:result.code})){
+    updatePending(item.id,{status:"retry-wait",attempts:Number(item.attempts||0)+1,
+      failureCode:result.code==="PATHORY_RETRY"?"WRITE_BUSY":result.code,lastError:result.error,
+      retryAfter:Date.now()+LEDGER_RETRY_PAUSE});
+  }else{
+    pathoryLegacyReview(item,result.error||"舊端點未確認入帳，需人工確認");
+  }
+}
+async function processPathoryQueueItem(item) {
+  if(!pathoryQueueSendable(item)){
+    pathoryLegacyReview(item,"本機匯入資料不完整");
+  }else if(!navigator.onLine){
+    updatePending(item.id,{status:"offline",failureCode:"NET",lastError:"目前離線"});
+  }else if(!pathoryActiveTarget()||!navigator.locks){
+    pathoryLegacyReview(item,"此候選只允許單一隔離假帳本");
+  }else{
+    await navigator.locks.request(PATHORY_LEGACY_LOCK,()=>submitPathoryLegacyExclusive(item));
+  }
+  refreshPathoryResults();
+}
 boot();
 </script>
 
