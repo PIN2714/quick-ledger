@@ -3240,6 +3240,7 @@ function renderPendingList() {
       </div>
       ${actionsHtml}
     `;
+    if(group==="manual"&&item.pathory)pathoryRecoveryButton(el,item).catch(()=>{});
     const ledgerRetry=el.querySelector("[data-ledger-retry]");
     if(ledgerRetry) ledgerRetry.addEventListener("click",()=>retryOne(item.id));
     el.querySelector("[data-ledger-discard]")?.addEventListener("click",()=>discardOne(item.id));
@@ -3248,6 +3249,84 @@ function renderPendingList() {
   }
 }
 
+
+// Failed Pathory imports from the original deployment. Never promote to "sending" on reload.
+function pathoryRecoverable(item){
+  const d=item?.data;
+  if(item?.pathory!==true||item.status!=="failed"||item.rowNumber!=null||item.duplicateRows||
+     item.pathoryDuplicate||item.ackExisting||(item.fxState!=null&&!(item.fxState==="awaiting-quote"&&d?.currency!=="TWD"))||item.pathoryRecovered||
+     !["PATHORY_SETUP","PATHORY_LEDGER_UNAVAILABLE"].includes(item.failureCode)||
+     item.lastError!=="無法開啟已指定的帳本"||!pathoryQueueSendable(item)||d.amountMinor<=0||d.card)return false;
+  const safe=(v,n)=>typeof v==="string"&&v===v.trim()&&v.length<=n&&!/^[=+\-@'＝＋－＠]|[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(v);
+  if(!safe(d.description,200)||!Object.keys(PATHORY_FIELDS).every(k=>safe(d[k],80))||
+     typeof d.date!=="string"||!/^\d{4}-\d\d-\d\d$/.test(d.date)||d.date>ledgerToday()||
+     !Number.isFinite(Date.parse(d.date))||new Date(d.date).toISOString().slice(0,10)!==d.date)return false;
+  if(d.currency==="TWD")return item.pathoryQuote==null&&Math.round(Number((d.amountMinor/100).toFixed(2))*100)===d.amountMinor;
+  const q=item.pathoryQuote;
+  return (d.currency!=="JPY"||d.amountMinor<=999999999)&&(!q||pathoryRecoveryQuote(q,d));
+}
+function pathoryRecoveryQuote(q,d){
+  return q?.date===d.date&&["manual","frankfurter"].includes(q.source)&&/^\d{1,4}(?:\.\d{1,8})?$/.test(String(q.rate))&&
+    Number(q.rate)>0&&Number.isSafeInteger(Math.round(d.amountMinor*Number(q.rate)*(d.currency==="JPY"?100:1)));
+}
+async function pathoryRecoveryButton(el,item){
+  const target=pathoryActiveTarget();
+  if(!target||!navigator.locks||!crypto.subtle||!pathoryRecoverable(item))return;
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(target.endpoint));
+  const hash=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("");
+  if(hash!=="b4723d10cff3772f5d9374b7714f7294c4ff070990a492584f0c0d98579718aa"&&!(location.hostname==="127.0.0.1"&&target.endpoint===location.origin+"/api"))return;
+  const unchanged=()=>{
+    const saved=loadAuth(),rows=loadPending().filter(x=>x.id===item.id);
+    return [item.endpoint,item.pathoryEndpoint,item.pathoryTarget?.endpoint].every(v=>v==null||v===target.endpoint)&&
+      pathoryTargetIsCurrent(target)&&saved?.endpoint===target.setting&&saved.password===target.password&&
+      rows.length===1&&JSON.stringify(rows[0])===JSON.stringify(item)&&!readPathoryReviews().some(r=>r.id===item.id);
+  };
+  if(!unchanged())return;
+  const btn=document.createElement("button");
+  btn.className="retry";btn.dataset.pathoryRecover="";btn.textContent="以原流水號重試";
+  el.querySelector(".actions").prepend(btn);
+  btn.onclick=async()=>{
+    if(btn.disabled)return;
+    btn.disabled=true;
+    const stop=msg=>showToast(msg,"error");
+    try{
+      await navigator.locks.request(PATHORY_LEGACY_LOCK,async()=>{
+        if(!unchanged()||!navigator.onLine)return stop("設定、紀錄已變動或離線，未重送");
+        const d=item.data,fx=d.currency!=="TWD";
+        let quote=fx?(item.pathoryQuote??ledgerFindQuote(d.currency,d.date)):null;
+        if(fx&&item.pathoryQuote==null&&quote?.date!==d.date){
+          await ledgerRefreshRates(d.currency,d.date,true);
+          quote=ledgerFindQuote(d.currency,d.date);
+        }
+        if(fx&&!pathoryRecoveryQuote(quote,d))return stop("缺少消費日確定匯率，保留原紀錄，未重送");
+        const identity=pathoryLegacyIdentity(item);
+        const keys=await pathoryLegacyKeyFamily(item.id);
+        const wire=pathoryLegacyWire(keys[d.currency],identity,quote);
+        if(!ledgerSendable(wire)||!unchanged())return stop("資料或設定不符，未重送");
+        const ready=await pathoryServerReadiness(target);
+        if(!ready.ok)return stop(ready.message);
+        if(!unchanged()||[item.pathoryBinding,item.recoveryBinding].some(b=>b!=null&&b!==ready.binding))
+          return stop("帳本或紀錄已變更，未重送");
+        const held={...item,pathoryQuote:quote,recoveryBinding:ready.binding};
+        updatePending(item.id,{pathoryQuote:quote,recoveryBinding:ready.binding});
+        const result=await sendOne({...wire,pathoryProof:{sourceId:item.id,...identity.source},pathoryTarget:target,pathoryBinding:ready.binding});
+        if(JSON.stringify(getPending(item.id))!==JSON.stringify(held))return stop("紀錄已變動，請核對原流水號");
+        if(result.ok){
+          updatePending(item.id,{status:"verified",rowNumber:result.rowNumber,fxState:result.fxState,
+            pathoryQuote:result.fxQuote||quote,pathoryDuplicate:result.duplicate,lastError:null,failureCode:null});
+          queryCache=null;
+          showToast(result.duplicate?"原筆已存在，未重複入帳":"已確認入帳","success");
+        }else{
+          if(!ledgerTransient({status:"failed",failureCode:result.code})&&
+             !["PATHORY_RETRY","PATHORY_LEDGER_UNAVAILABLE"].includes(result.code))
+            pathoryLegacyReview(item,result.error||"需人工核對");
+          stop(result.error||"尚未確認，請保留原紀錄");
+        }
+      });
+    }catch(_){stop("未確認結果，請保留原紀錄");}
+    finally{btn.disabled=false;updatePendingBadge();renderPendingList();refreshPathoryResults();}
+  };
+}
 
 function retryOne(id){
   const item=getPending(id);
