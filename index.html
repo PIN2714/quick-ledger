@@ -1848,6 +1848,7 @@
       <button data-filter="done" onclick="setHistoryFilter('done')">已比對 <span class="count" id="count-done">0</span></button>
     </div><div class="status-filter" id="statusSubFilter" role="group" aria-label="歷史子分類"></div>
 
+    <div id="recoveryReceipt" role="status" style="color:var(--ok);font-size:14px" hidden></div>
     <div class="pending-list" id="pendingList"></div>
     <div class="modal-actions">
       <button class="btn-cancel" onclick="closePendingModal()">關閉</button>
@@ -3156,6 +3157,31 @@ function statusLabel(s) {
   }[s] || { text: s, icon: "?", className: "" };
 }
 
+const recoveryFeedback=new Map();
+function paintRecovery(el,id){
+  const state=recoveryFeedback.get(id);
+  const retry=el.querySelector("[data-pathory-recover]");
+  if(retry){
+    retry.disabled=!!state?.busy;
+    retry.textContent=state?.busy?"核對中…":"以原流水號重試";
+  }
+  const discard=el.querySelector("[data-ledger-discard]");
+  if(discard)discard.disabled=!!state?.busy;
+  if(!state)return;
+  let note=el.querySelector("[data-recovery-note]");
+  if(!note){
+    note=document.createElement("div");
+    note.dataset.recoveryNote="";
+    const previous=el.querySelector(".data .row:last-child");
+    if(previous?.querySelector(".k")?.textContent==="錯誤")previous.hidden=true;
+    if(previous?.hidden)previous.style.display="none";
+    note.setAttribute("role","status");
+    note.style.cssText="font-size:14px;line-height:1.5;overflow-wrap:anywhere;margin-top:6px";
+    el.append(note);
+  }
+  note.style.color=state.busy?"var(--ink)":"var(--danger)";
+  note.textContent=state.message;
+}
 function renderPendingList() {
 
   const list = document.getElementById("pendingList");
@@ -3240,6 +3266,10 @@ function renderPendingList() {
       </div>
       ${actionsHtml}
     `;
+    if(group==="manual"&&item.pathory){
+      el.dataset.recoveryId=item.id;
+      paintRecovery(el,item.id);
+    }
     if(group==="manual"&&item.pathory)pathoryRecoveryButton(el,item).catch(()=>{});
     const ledgerRetry=el.querySelector("[data-ledger-retry]");
     if(ledgerRetry) ledgerRetry.addEventListener("click",()=>retryOne(item.id));
@@ -3285,16 +3315,30 @@ async function pathoryRecoveryButton(el,item){
   const btn=document.createElement("button");
   btn.className="retry";btn.dataset.pathoryRecover="";btn.textContent="以原流水號重試";
   el.querySelector(".actions").prepend(btn);
+  paintRecovery(el,item.id);
   btn.onclick=async()=>{
-    if(btn.disabled)return;
-    btn.disabled=true;
-    const stop=msg=>showToast(msg,"error");
+    if(btn.disabled||recoveryFeedback.get(item.id)?.busy)return;
+    const receipt=document.getElementById("recoveryReceipt");
+    receipt.hidden=true;
+    const feedback=(message,busy=true)=>{
+      recoveryFeedback.set(item.id,{message,busy});
+      for(const card of document.querySelectorAll("#pendingList [data-recovery-id]")){
+        if(card.dataset.recoveryId===item.id){
+          paintRecovery(card,item.id);
+          card.querySelector("[data-recovery-note]")?.scrollIntoView({block:"nearest"});
+        }
+      }
+    };
+    const stop=msg=>feedback(msg,false);
+    feedback("正在核對原流水號，尚未送出");
     try{
-      await navigator.locks.request(PATHORY_LEGACY_LOCK,async()=>{
+      await navigator.locks.request(PATHORY_LEGACY_LOCK,{ifAvailable:true},async lock=>{
+        if(!lock)return stop("另一筆匯入正在處理，帳本忙碌。這筆未送出，請稍後重試。");
         if(!unchanged()||!navigator.onLine)return stop("設定、紀錄已變動或離線，未重送");
         const d=item.data,fx=d.currency!=="TWD";
         let quote=fx?(item.pathoryQuote??ledgerFindQuote(d.currency,d.date)):null;
         if(fx&&item.pathoryQuote==null&&quote?.date!==d.date){
+          feedback("正在查詢消費日匯率，尚未送出");
           await ledgerRefreshRates(d.currency,d.date,true);
           quote=ledgerFindQuote(d.currency,d.date);
         }
@@ -3303,28 +3347,35 @@ async function pathoryRecoveryButton(el,item){
         const keys=await pathoryLegacyKeyFamily(item.id);
         const wire=pathoryLegacyWire(keys[d.currency],identity,quote);
         if(!ledgerSendable(wire)||!unchanged())return stop("資料或設定不符，未重送");
+        feedback("正在核對收件帳本，尚未送出");
         const ready=await pathoryServerReadiness(target);
-        if(!ready.ok)return stop(ready.message);
+        if(!ready.ok)return stop("本次核對失敗，未送出。"+ready.message);
         if(!unchanged()||[item.pathoryBinding,item.recoveryBinding].some(b=>b!=null&&b!==ready.binding))
           return stop("帳本或紀錄已變更，未重送");
         const held={...item,pathoryQuote:quote,recoveryBinding:ready.binding};
         updatePending(item.id,{pathoryQuote:quote,recoveryBinding:ready.binding});
+        feedback("正在送出原流水號，等待帳本回覆");
         const result=await sendOne({...wire,pathoryProof:{sourceId:item.id,...identity.source},pathoryTarget:target,pathoryBinding:ready.binding});
         if(JSON.stringify(getPending(item.id))!==JSON.stringify(held))return stop("紀錄已變動，請核對原流水號");
         if(result.ok){
           updatePending(item.id,{status:"verified",rowNumber:result.rowNumber,fxState:result.fxState,
             pathoryQuote:result.fxQuote||quote,pathoryDuplicate:result.duplicate,lastError:null,failureCode:null});
           queryCache=null;
-          showToast(result.duplicate?"原筆已存在，未重複入帳":"已確認入帳","success");
+          recoveryFeedback.delete(item.id);
+          receipt.textContent=d.date+" · "+pathoryAmountText(d)+" · "+(result.duplicate?"原筆已存在，未重複入帳":"已確認入帳")+"（第 "+result.rowNumber+" 列）";
+          receipt.hidden=false;
         }else{
           if(!ledgerTransient({status:"failed",failureCode:result.code})&&
              !["PATHORY_RETRY","PATHORY_LEDGER_UNAVAILABLE"].includes(result.code))
             pathoryLegacyReview(item,result.error||"需人工核對");
-          stop(result.error||"尚未確認，請保留原紀錄");
+          stop("入帳結果未確認，請保留原紀錄。"+(result.error||""));
         }
       });
     }catch(_){stop("未確認結果，請保留原紀錄");}
-    finally{btn.disabled=false;updatePendingBadge();renderPendingList();refreshPathoryResults();}
+    finally{
+      if(recoveryFeedback.get(item.id)?.busy)stop("結果未確認，請保留原紀錄");
+      updatePendingBadge();renderPendingList();refreshPathoryResults();
+    }
   };
 }
 
